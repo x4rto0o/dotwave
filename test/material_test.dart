@@ -62,6 +62,17 @@ void main() {
     await t.tap(find.text('Применить'));
     await t.pumpAndSettle();
     expect(saved['accent'], 'AB12CD');
+    await t.ensureVisible(find.byTooltip('#007AFF'));
+    await t.tap(find.byTooltip('#007AFF'));
+    await t.pumpAndSettle();
+    expect(saved['accent'], '');
+    expect(
+      find.descendant(
+        of: find.byTooltip('#007AFF'),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
     expect(t.takeException(), isNull);
   });
 
