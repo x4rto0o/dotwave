@@ -27,9 +27,10 @@ class AppearancePage extends StatelessWidget {
       final colors = Theme.of(ctx).colorScheme;
       final mode = prefs['theme'] ?? 'system';
       final accent = prefs['accent'] ?? '';
+      const defaultAccent = '007AFF';
       const swatches = [
         '008577',
-        '007AFF',
+        defaultAccent,
         '6355D8',
         'AB47BC',
         'E34A78',
@@ -112,27 +113,25 @@ class AppearancePage extends StatelessWidget {
               Card(
                 child: Column(
                   children: [
-                    ListTile(
-                      leading: Icon(Icons.auto_awesome, color: colors.primary),
-                      title: const Text('Синий iOS'),
-                      trailing: accent.isEmpty
-                          ? Icon(Icons.check, color: colors.primary)
-                          : null,
-                      onTap: () => apply(ctx, 'accent', ''),
-                    ),
                     Wrap(
                       alignment: WrapAlignment.center,
                       children: [
                         for (final hex in swatches)
                           IconButton(
                             tooltip: '#$hex',
-                            onPressed: () => apply(ctx, 'accent', hex),
+                            onPressed: () => apply(
+                              ctx,
+                              'accent',
+                              hex == defaultAccent ? '' : hex,
+                            ),
                             icon: CircleAvatar(
                               radius: 17,
                               backgroundColor: Color(
                                 0xff000000 | int.parse(hex, radix: 16),
                               ),
-                              child: accent == hex
+                              child:
+                                  (accent.isEmpty ? defaultAccent : accent) ==
+                                      hex
                                   ? const Icon(Icons.check, color: Colors.white)
                                   : null,
                             ),
