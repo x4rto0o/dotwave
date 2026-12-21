@@ -2,7 +2,9 @@
 
 **Три тренировки в неделю. Дни выбираешь сам.** Dotwave считает, сколько раз ты выполнил привычку за день, неделю или месяц. Дневник работает офлайн, без обязательной регистрации.
 
-**[Скачать APK · 1.5.0-beta.5 · 53,7 МиБ](https://github.com/x4rto0o/dotwave/releases/download/v1.5.0-beta.5/Dotwave-1.5.0-beta.5.apk)** &nbsp; · &nbsp; [Что нового](https://github.com/x4rto0o/dotwave/releases/tag/v1.5.0-beta.5) &nbsp; · &nbsp; [SHA-256](https://github.com/x4rto0o/dotwave/releases/download/v1.5.0-beta.5/Dotwave-1.5.0-beta.5.apk.sha256) &nbsp; · &nbsp; [♥ Поддержать автора](https://www.donationalerts.com/r/x4rtooo)
+**[Скачать APK · 1.5.0-beta.5 · 53,7 МиБ](https://github.com/x4rto0o/dotwave/releases/download/v1.5.0-beta.5/Dotwave-1.5.0-beta.5.apk)** &nbsp; · &nbsp; [Что нового](https://github.com/x4rto0o/dotwave/releases/tag/v1.5.0-beta.5) &nbsp; · &nbsp; [SHA-256](https://github.com/x4rto0o/dotwave/releases/download/v1.5.0-beta.5/Dotwave-1.5.0-beta.5.apk.sha256)
+
+[![Поддержать автора на DonationAlerts](https://img.shields.io/badge/Поддержать_автора-DonationAlerts-FF6B00?style=for-the-badge)](https://www.donationalerts.com/r/x4rtooo)
 
 <p align="center">
   <img src="docs/dark.png" width="31%" alt="Карточки привычек с выполненной целью 3 из 3">
