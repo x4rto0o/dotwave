@@ -89,7 +89,7 @@ class MainActivity:FlutterActivity(){
         bridge!!.setMethodCallHandler { call,result ->
           try{
             when(call.method){
-                "session","register","login","logout","google" -> Accounts.handle(this,call,result)
+                "session","register","login","logout","google","emailLogin","emailRegister","emailReset" -> Accounts.handle(this,call,result)
                 "quick" -> result.success(quick())
                 "widgetIds" -> {
                     val ids=WidgetData.ids(this)

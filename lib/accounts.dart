@@ -13,7 +13,8 @@ class _AccountPageState extends State<AccountPage> {
       password = TextEditingController(),
       repeat = TextEditingController();
   bool creating = true, waiting = false, hide = true;
-  String? error;
+  bool email = false;
+  String? error, notice;
   @override
   void dispose() {
     name.dispose();
@@ -25,6 +26,24 @@ class _AccountPageState extends State<AccountPage> {
   Future<void> submit(String method) async {
     if (waiting) return;
     final login = name.text.trim();
+    if (method.startsWith('email')) {
+      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(login)) {
+        setState(() => error = 'Введи адрес электронной почты');
+        return;
+      }
+      if (method == 'emailRegister' &&
+          (password.text.length < 8 || password.text != repeat.text)) {
+        setState(
+          () =>
+              error = 'Пароли должны совпадать и содержать минимум 8 символов',
+        );
+        return;
+      }
+      if (method == 'emailLogin' && password.text.isEmpty) {
+        setState(() => error = 'Введи пароль');
+        return;
+      }
+    }
     if (method == 'register' || method == 'login') {
       if (login.length < 2 || password.text.length < 8) {
         setState(() => error = 'Имя от 2 символов, пароль от 8');
@@ -36,14 +55,25 @@ class _AccountPageState extends State<AccountPage> {
       }
     }
     setState(() {
+      notice = null;
       waiting = true;
       error = null;
     });
     try {
       await widgets.invokeMethod<void>(method, {
-        'name': login,
-        'password': password.text,
+        if (method != 'google' && method != 'logout') 'name': login,
+        if (!{'google', 'logout', 'emailReset'}.contains(method))
+          'password': password.text,
       });
+      if (method == 'emailReset') {
+        if (mounted) {
+          setState(
+            () => notice =
+                'Если аккаунт существует, письмо со ссылкой придёт на почту.',
+          );
+        }
+        return;
+      }
       if (mounted) await widget.reload?.call();
     } on PlatformException catch (e) {
       if (mounted) setState(() => error = e.message ?? 'Не удалось войти');
@@ -88,6 +118,25 @@ class _AccountPageState extends State<AccountPage> {
                 ),
                 const SizedBox(height: 20),
                 if (user == null) ...[
+                  if (widget.session['email'] == true) ...[
+                    SegmentedButton<bool>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('На телефоне')),
+                        ButtonSegment(value: true, label: Text('По почте')),
+                      ],
+                      selected: {email},
+                      onSelectionChanged: (v) => setState(() {
+                        email = v.single;
+                        creating = !email;
+                        name.clear();
+                        password.clear();
+                        repeat.clear();
+                        error = notice = null;
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   SegmentedButton<bool>(
                     showSelectedIcon: false,
                     segments: const [
@@ -97,14 +146,16 @@ class _AccountPageState extends State<AccountPage> {
                     selected: {creating},
                     onSelectionChanged: (v) => setState(() {
                       creating = v.single;
-                      error = null;
+                      error = notice = null;
                       repeat.clear();
                       password.clear();
                     }),
                   ),
                   const SizedBox(height: 16),
                   Text(
-                    creating
+                    email
+                        ? 'Вход через Firebase. Привычки отдельного профиля хранятся только на этом телефоне.'
+                        : creating
                         ? 'Локальный аккаунт сохранит текущие привычки и награды на этом телефоне. Восстановить забытый пароль нельзя.'
                         : 'Введи имя и пароль от аккаунта на этом устройстве. После выхода гостевые записи снова будут доступны.',
                     style: theme.textTheme.bodyMedium,
@@ -112,11 +163,14 @@ class _AccountPageState extends State<AccountPage> {
                   const SizedBox(height: 18),
                   TextField(
                     controller: name,
-                    maxLength: 32,
+                    maxLength: email ? 254 : 32,
+                    keyboardType: email
+                        ? TextInputType.emailAddress
+                        : TextInputType.text,
                     autocorrect: false,
                     textInputAction: TextInputAction.next,
                     decoration: InputDecoration(
-                      labelText: 'Имя',
+                      labelText: email ? 'Электронная почта' : 'Имя',
                       counterText: '',
                       border: input,
                     ),
@@ -131,7 +185,9 @@ class _AccountPageState extends State<AccountPage> {
                     decoration: InputDecoration(
                       labelText: 'Пароль',
                       counterText: '',
-                      helperText: 'Не менее 8 символов',
+                      helperText: email && !creating
+                          ? null
+                          : 'Не менее 8 символов',
                       border: input,
                       suffixIcon: IconButton(
                         tooltip: hide ? 'Показать пароль' : 'Скрыть пароль',
@@ -162,11 +218,19 @@ class _AccountPageState extends State<AccountPage> {
                 ] else ...[
                   Text(
                     widget.session['online'] == true
-                        ? 'Вход через Google. Привычки хранятся на этом телефоне.'
+                        ? widget.session['provider'] == 'email'
+                              ? 'Вход по почте. Привычки хранятся на этом телефоне.'
+                              : 'Вход через Google. Привычки хранятся на этом телефоне.'
                         : 'Локальный аккаунт на этом телефоне. После выхода откроется гостевой профиль.',
                     textAlign: TextAlign.center,
                   ),
                 ],
+                if (user == null && email && !creating)
+                  TextButton(
+                    onPressed: () => submit('emailReset'),
+                    child: const Text('Забыли пароль?'),
+                  ),
+                if (notice != null) Text(notice!),
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 12),
@@ -184,8 +248,8 @@ class _AccountPageState extends State<AccountPage> {
                       user != null
                           ? 'logout'
                           : creating
-                          ? 'register'
-                          : 'login',
+                          ? (email ? 'emailRegister' : 'register')
+                          : (email ? 'emailLogin' : 'login'),
                     ),
                     child: Text(
                       user != null

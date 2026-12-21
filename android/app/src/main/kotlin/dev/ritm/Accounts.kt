@@ -16,6 +16,7 @@ internal object Accounts {
     fun database(c:Context):String=prefs(c).getString("db","ritm.db")!!
     fun session(c:Context) = mapOf(
         "db" to database(c), "name" to prefs(c).getString("name",null),
+        "email" to CloudLogin.emailAvailable(c), "provider" to prefs(c).getString("provider",null),
         "google" to CloudLogin.available(c), "online" to prefs(c).getBoolean("online",false)
     )
     private fun derive(password:String,salt:ByteArray):ByteArray {
@@ -60,10 +61,11 @@ internal object Accounts {
                         }
                         "logout" -> {
                             if(p.getBoolean("online",false)) CloudLogin.logout(c)
-                            edit.remove("name")
+                            edit.remove("name").remove("provider")
                             p.getString("guest","ritm.db")!!
                         }
-                        "google" -> {
+                        "google", "emailLogin", "emailRegister" -> {
+                            edit.putString("provider",if(call.method=="google") "google" else "email")
                             require(!uid.isNullOrEmpty())
                             val path=p.getString("google:$uid",null) ?: freshDb()
                             edit.putString("google:$uid",path).putString("name",display ?: "Google")
@@ -83,6 +85,11 @@ internal object Accounts {
         }
         if(call.method=="google"){
             CloudLogin.start(c,{id,name->complete(id,name)},{msg->result.error("google",msg,null)})
+        } else if (call.method.startsWith("email")) {
+            CloudLogin.email(c, call.method, call.argument<String>("name").orEmpty().trim(),
+                call.argument<String>("password").orEmpty(),
+                { id, name -> if (id == null) result.success(null) else complete(id, name) },
+                { msg -> result.error("email", msg, null) })
         } else complete()
     }
 }
