@@ -25,6 +25,14 @@ Future<void> main() async {
     await store.add('Test', 1, icon: vectorKey(Icons.directions_run_outlined));
     final h = (await store.read()).single;
     await store.set(h, nowDay, 1);
+    final profile =
+        (LocalProfile()
+              ..name = 'Demo only'
+              ..focus = 'Private focus'
+              ..hidden = ['awards'])
+            .encode();
+    await store.preference(LocalProfile.key, profile);
+    check(!(await store.backup()).contains('Private focus'));
     await store.db.close();
     await widgets.invokeMethod('register', args);
     check((await session())['name'] == args['name']);
@@ -32,7 +40,10 @@ Future<void> main() async {
     final fresh = await session();
     check(fresh['db'] != guest['db'] && fresh['name'] == null);
     final other = await Store.open(path: fresh['db']);
-    check((await other.read()).isEmpty);
+    check(
+      (await other.read()).isEmpty &&
+          !(await other.settings()).containsKey(LocalProfile.key),
+    );
     await other.db.close();
     bool rejected = false;
     try {
@@ -45,6 +56,7 @@ Future<void> main() async {
     final restored = await session();
     check(restored['db'] == guest['db']);
     final saved = await Store.open(path: restored['db']);
+    check((await saved.settings())[LocalProfile.key] == profile);
     final habits = await saved.read();
     check(
       habits.single.icon == vectorKey(Icons.directions_run_outlined) &&

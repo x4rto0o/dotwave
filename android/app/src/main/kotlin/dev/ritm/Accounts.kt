@@ -75,6 +75,7 @@ internal object Accounts {
                     }
                     check(edit.putString("db",next).putBoolean("online",uid!=null).commit())
                     c.getSystemService(NotificationManager::class.java).cancelAll()
+                    runCatching { WidgetData.clearViews(c) }
                     runCatching { WidgetData.refresh(c); Reminders.schedule(c) }
                     c.runOnUiThread { result.success(null) }
                 } catch(e:Exception) {

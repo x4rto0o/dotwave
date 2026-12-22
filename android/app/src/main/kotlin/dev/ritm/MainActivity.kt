@@ -12,7 +12,17 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity:FlutterActivity(){
+    companion object {
+        private var current=java.lang.ref.WeakReference<MainActivity>(null)
+        fun notifyMark(c:Context) {
+            val db=Accounts.database(c)
+            current.get()?.let { activity -> activity.runOnUiThread {
+                if(!activity.isDestroyed && db==Accounts.database(activity))activity.bridge?.invokeMethod("marked",db)
+            } }
+        }
+    }
     private var waiting:MethodChannel.Result?=null
+    private var photoProfile:String?=null
     private var payload=""
     private var bridge:MethodChannel?=null
     private var permissionResult:MethodChannel.Result?=null
@@ -63,11 +73,23 @@ class MainActivity:FlutterActivity(){
     }
     @Deprecated("Flutter activity result")
     override fun onActivityResult(code:Int,status:Int,data:Intent?){
-        if(code !in 611..614){ super.onActivityResult(code,status,data);return }
+        if(code !in 611..615){ super.onActivityResult(code,status,data);return }
         val result=waiting?:return
         waiting=null
         val uri=data?.data
         if(status!=Activity.RESULT_OK||uri==null){result.success(null);return}
+        if(code==615){
+            val profile=photoProfile
+            Thread {
+                val photo=runCatching { ProfilePhoto.read(contentResolver,uri) }.getOrNull()
+                runOnUiThread {
+                    if(profile!=Accounts.database(this)) result.success(null)
+                    else if(photo==null) result.error("photo","Не удалось прочитать фото",null)
+                    else result.success(photo)
+                }
+            }.start()
+            return
+        }
         if(code>=613){
             try{
                 contentResolver.takePersistableUriPermission(uri,3)
@@ -78,6 +100,7 @@ class MainActivity:FlutterActivity(){
     }
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        current=java.lang.ref.WeakReference(this)
         runCatching {
             getSystemService(ShortcutManager::class.java).dynamicShortcuts=listOf("NEW" to "Новая привычка","MARK_ONE" to "Отметить").map { (key,title)->
                 ShortcutInfo.Builder(this,key).setShortLabel(title)
@@ -90,10 +113,31 @@ class MainActivity:FlutterActivity(){
           try{
             when(call.method){
                 "session","register","login","logout","google","emailLogin","emailRegister","emailReset" -> Accounts.handle(this,call,result)
+                "profilePhoto" -> {
+                    check(waiting==null)
+                    photoProfile=Accounts.database(this)
+                    val picker=if(android.os.Build.VERSION.SDK_INT>=33)
+                        Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType("image/*") else null
+                    val fallback=Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+                    startActivityForResult(if(picker?.resolveActivity(packageManager)!=null) picker else fallback,615)
+                    waiting=result
+                }
                 "quick" -> result.success(quick())
                 "widgetIds" -> {
                     val ids=WidgetData.ids(this)
-                    result.success(ids.associate { it.toString() to mapOf("limit" to WidgetData.limit(this,it),"ids" to WidgetData.shown(this,it)) })
+                    result.success(ids.associate { it.toString() to mapOf("limit" to WidgetData.limit(this,it),"ids" to WidgetData.shown(this,it),
+                        "selected" to WidgetData.selection(this,it),"style" to WidgetData.style(this,it).values(),
+                        "profile" to Accounts.database(this),"frame" to WidgetData.prefs(this).getString("frame$it",null)) })
+                }
+                "saveWidget" -> {
+                    val id=call.argument<Int>("id")!!
+                    val ids=call.argument<List<Number>>("selected")!!.map{it.toLong()}
+                    val style=call.argument<Map<*,*>>("style")!!
+                    val profile=call.argument<String>("profile")!!
+                    WidgetData.queue.execute {
+                        val ok=runCatching { WidgetData.configure(applicationContext,id,profile,ids,style) }.isSuccess
+                        runOnUiThread { result.success(ok) }
+                    }
                 }
                 "configureWidget" -> {
                     val id=call.arguments as Int
@@ -105,6 +149,7 @@ class MainActivity:FlutterActivity(){
                 "refresh" -> {
                     if(call.arguments!=null) WidgetData.prefs(this).edit()
                         .putString("theme",call.argument<String>("theme"))
+                        .putInt("accent",call.argument<Number>("accent")?.toInt()?:0xff007aff.toInt())
                         .putBoolean("amoled",call.argument<Boolean>("amoled")==true).apply()
                     WidgetData.queue.execute { WidgetData.refresh(applicationContext) }
                     result.success(null)

@@ -332,6 +332,17 @@ RowData event(int id, int day, {String note = '', int? minute}) {
 }
 
 extension Library on Store {
+  Future<void> savePreferences(Map<String, String> values) async {
+    final batch = db.batch();
+    values.forEach(
+      (key, value) => batch.insert('prefs', {
+        'k': key,
+        'v': value,
+      }, conflictAlgorithm: ConflictAlgorithm.replace),
+    );
+    await batch.commit(noResult: true);
+  }
+
   Future<Map<String, String>> settings() async => {
     for (final r in await db.query('prefs')) r['k'] as String: r['v'] as String,
   };

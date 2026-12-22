@@ -7,98 +7,146 @@ extension _Views on _TodayState {
     month = boundary(today, 2);
   });
 
-  Widget switchViews() {
+  Widget switchViews({int? sample, ValueChanged<int>? choose}) {
+    final index = sample ?? viewMode;
     final colors = Theme.of(context).colorScheme;
     const modes = [
-      (Icons.view_agenda_outlined, Icons.view_agenda_rounded, 'Карточки'),
-      (Icons.checklist_rounded, Icons.fact_check_rounded, 'Последние 5 дней'),
-      (Icons.calendar_month_outlined, Icons.calendar_month_rounded, 'За месяц'),
+      (
+        Icons.view_agenda_outlined,
+        Icons.view_agenda_rounded,
+        'Карточки',
+        'Карточки',
+      ),
+      (
+        Icons.checklist_rounded,
+        Icons.fact_check_rounded,
+        'Последние 5 дней',
+        '5 дней',
+      ),
+      (
+        Icons.calendar_month_outlined,
+        Icons.calendar_month_rounded,
+        'За месяц',
+        'Месяц',
+      ),
     ];
-    void select(int i) => paint(() => viewMode = i);
+    final width = math.min(412.0, MediaQuery.sizeOf(context).width - 40);
+    final font = MediaQuery.textScalerOf(context).scale(13);
+    final height = 36 + font * 1.6;
+    final long = font * 9 < width / 3;
     return Material(
       key: const ValueKey('iosDock'),
       type: MaterialType.card,
-      elevation: 6,
-      shadowColor: Colors.black45,
+      elevation: 4,
+      shadowColor: Colors.black38,
+      color: colors.surfaceContainerHighest,
       shape: const StadiumBorder(),
-      color: Colors.transparent,
       clipBehavior: Clip.antiAlias,
-      child: _Sheen(
-        radius: 100,
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: DecoratedBox(
-            decoration: ShapeDecoration(
-              color: colors.surfaceContainerHigh.withValues(alpha: .88),
-              shape: StadiumBorder(
-                side: BorderSide(
-                  color: colors.onSurface.withValues(alpha: .12),
-                ),
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(5),
-              child: SizedBox(
-                width: 192,
-                height: 48,
-                child: Stack(
-                  children: [
-                    AnimatedAlign(
-                      alignment: Alignment(viewMode - 1.0, 0),
-                      curve: Curves.easeOutQuart,
-                      duration: _motionTime(context, 335),
-                      child: _Sheen(
-                        radius: 100,
-                        child: DecoratedBox(
-                          key: const ValueKey('activeView'),
-                          decoration: ShapeDecoration(
-                            color: colors.surfaceContainerHighest,
-                            shape: const StadiumBorder(),
-                          ),
-                          child: const SizedBox(width: 64, height: 48),
-                        ),
-                      ),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: SizedBox(
+          width: width,
+          height: height,
+          child: LayoutBuilder(
+            builder: (_, box) => Stack(
+              children: [
+                _Physics(
+                  index.toDouble(),
+                  (v, speed, child) => Transform.translate(
+                    offset: Offset(v * box.maxWidth / 3, 0),
+                    child: Transform.scale(
+                      scaleX: 1 + math.min(.035, speed.abs() * .003),
+                      child: child,
                     ),
-                    Row(
-                      children: [
-                        for (int i = 0; i < modes.length; i++)
-                          Expanded(
-                            child: Semantics(
-                              selected: viewMode == i,
-                              child: _Press(
-                                factor: .90,
-                                child: IconButton(
-                                  tooltip: modes[i].$3,
-                                  onPressed: () => select(i),
-                                  style: IconButton.styleFrom(
-                                    minimumSize: const Size(64, 48),
-                                    foregroundColor: viewMode == i
-                                        ? colors.primary
-                                        : colors.onSurfaceVariant,
-                                    shape: const StadiumBorder(),
-                                  ),
-                                  icon: AnimatedScale(
-                                    scale: viewMode == i ? 1.06 : .93,
-                                    curve: Curves.easeOutBack,
-                                    duration: _motionTime(context, 290),
-                                    child: _Swap(
-                                      viewMode == i,
-                                      Icon(
-                                        viewMode == i
-                                            ? modes[i].$2
-                                            : modes[i].$1,
+                  ),
+                  kind: _Spring.slide,
+                  child: Container(
+                    key: const ValueKey('activeView'),
+                    width: box.maxWidth / 3,
+                    height: height,
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(64),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black12,
+                          blurRadius: 5,
+                          offset: Offset(0, 1),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Row(
+                  children: [
+                    for (int i = 0; i < 3; i++)
+                      Expanded(
+                        child: Tooltip(
+                          message: modes[i].$3,
+                          child: Semantics(
+                            selected: index == i,
+                            button: true,
+                            child: _Press(
+                              child: InkWell(
+                                customBorder: const StadiumBorder(),
+                                onTap: () {
+                                  if (choose != null) {
+                                    choose(i);
+                                    return;
+                                  }
+                                  if (viewMode == i) return;
+                                  paint(() => viewMode = i);
+                                  if (prefs['startMode'] == 'last') {
+                                    unawaited(pref('lastMode', '$i'));
+                                  }
+                                },
+                                child: ExcludeSemantics(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      _Physics(
+                                        index == i ? 1.06 : .93,
+                                        (s, _, child) => Transform.scale(
+                                          scale: s,
+                                          child: child,
+                                        ),
+                                        child: Icon(
+                                          index == i
+                                              ? modes[i].$2
+                                              : modes[i].$1,
+                                          color: index == i
+                                              ? colors.primary
+                                              : colors.onSurfaceVariant,
+                                        ),
                                       ),
-                                    ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                        ),
+                                        child: FittedBox(
+                                          fit: BoxFit.scaleDown,
+                                          child: Text(
+                                            long ? modes[i].$3 : modes[i].$4,
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: index == i
+                                                  ? FontWeight.bold
+                                                  : FontWeight.normal,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                      ],
-                    ),
+                        ),
+                      ),
                   ],
                 ),
-              ),
+              ],
             ),
           ),
         ),
@@ -183,14 +231,17 @@ extension _Views on _TodayState {
               onLongPress: enabled && !mini ? () => dayNote(h, d) : null,
               child: Center(
                 child: numbered
-                    ? Text(
-                        '${dateOf(d).day}${h.extras.containsKey("note$d") ? "·" : ""}',
-                        style: TextStyle(
-                          color: done
-                              ? contrastInk(tone)
-                              : enabled
-                              ? scheme.onSurface
-                              : scheme.outline,
+                    ? FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '${dateOf(d).day}${h.extras.containsKey("note$d") ? "·" : ""}',
+                          style: TextStyle(
+                            color: done
+                                ? contrastInk(tone)
+                                : enabled
+                                ? scheme.onSurface
+                                : scheme.outline,
+                          ),
                         ),
                       )
                     : done && !mini
@@ -284,7 +335,9 @@ extension _Views on _TodayState {
               children: [
                 for (final h in list)
                   SizedBox.square(
-                    dimension: (box.maxWidth - 10) / 2,
+                    dimension: MediaQuery.textScalerOf(context).scale(16) > 20
+                        ? box.maxWidth
+                        : (box.maxWidth - 10) / 2,
                     child: Card(
                       margin: EdgeInsets.zero,
                       clipBehavior: Clip.antiAlias,
@@ -420,4 +473,158 @@ class _Highlight extends CustomPainter {
   @override
   bool shouldRepaint(_Highlight old) =>
       radius != old.radius || dark != old.dark || tint != old.tint;
+}
+
+// A single canvas for the static history keeps scrolling independent of cell count.
+class HomeMatrix extends StatelessWidget {
+  const HomeMatrix({
+    super.key,
+    required this.days,
+    required this.habit,
+    required this.today,
+    required this.onOpen,
+    required this.pulse,
+    required this.tone,
+    required this.square,
+    required this.large,
+  });
+  final List<int> days;
+  final Habit habit;
+  final int today, pulse;
+  final ValueChanged<int> onOpen;
+  final Color tone;
+  final bool square, large;
+  @override
+  Widget build(BuildContext context) {
+    final cols = days.length ~/ 7;
+    final live = days.indexOf(today);
+    final painter = _HistoryPaint(
+      this,
+      Theme.of(context).colorScheme.surfaceContainerLow,
+    );
+    return LayoutBuilder(
+      builder: (_, box) {
+        final pitch = box.maxWidth / cols;
+        return GestureDetector(
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (details) {
+            final x = (details.localPosition.dx / pitch).floor().clamp(
+              0,
+              cols - 1,
+            );
+            final y = (details.localPosition.dy / pitch).floor().clamp(0, 6);
+            final day = days[x * 7 + y];
+            if (day >= habit.start && day <= today) onOpen(day);
+          },
+          child: RepaintBoundary(
+            child: CustomPaint(
+              painter: painter,
+              child: SizedBox(
+                width: box.maxWidth,
+                height: 7 * pitch,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    if (live >= 0)
+                      Positioned(
+                        left: (live ~/ 7) * pitch,
+                        top: (live % 7) * pitch,
+                        width: pitch,
+                        height: pitch,
+                        child: _LiveDot(
+                          key: ValueKey((habit.id, today)),
+                          value: pulse,
+                          child: CustomPaint(
+                            painter: _HistoryPaint(
+                              this,
+                              painter.surface,
+                              current: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _HistoryPaint extends CustomPainter {
+  _HistoryPaint(this.grid, this.surface, {this.current = false});
+  final HomeMatrix grid;
+  final Color surface;
+  final bool current;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pitch = current ? size.width : size.height / 7;
+    final r = math.max(.5, pitch / 2 - (grid.large ? .48 : 1));
+    final paint = Paint()..strokeWidth = 1;
+    for (int i = 0; i < grid.days.length; i++) {
+      final d = grid.days[i];
+      if ((d == grid.today) != current) continue;
+      final h = grid.habit;
+      final active = d >= h.start && d <= grid.today;
+      final value = active ? h.count(d) : 0;
+      final ratio = (value / h.rule(d).goal).clamp(0.0, 1.0);
+      final center = current
+          ? size.center(Offset.zero)
+          : Offset((i ~/ 7 + .5) * pitch, (i % 7 + .5) * pitch);
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromCircle(center: center, radius: r),
+        Radius.circular(grid.square ? r * .45 : r),
+      );
+      paint.style = PaintingStyle.fill;
+      paint.color = active
+          ? Color.lerp(surface, grid.tone, .28 + .72 * ratio)!
+          : grid.tone.withValues(alpha: .2);
+      canvas.drawRRect(rect, paint);
+      if (ratio > 0 && ratio < 1) {
+        paint.color = surface;
+        canvas.drawRect(
+          Rect.fromCenter(center: center, width: r * 1.35, height: 1.6),
+          paint,
+        );
+      }
+      if (current) {
+        paint.style = PaintingStyle.stroke;
+        paint.color = grid.tone;
+        canvas.drawRRect(rect.deflate(.45), paint);
+      }
+    }
+  }
+
+  @override
+  SemanticsBuilderCallback? get semanticsBuilder => current
+      ? null
+      : (size) {
+          final pitch = size.height / 7;
+          final h = grid.habit;
+          return [
+            for (final (i, d) in grid.days.indexed)
+              if (d >= h.start && d <= grid.today)
+                CustomPainterSemantics(
+                  rect: Rect.fromLTWH(
+                    i ~/ 7 * pitch,
+                    i % 7 * pitch,
+                    pitch,
+                    pitch,
+                  ),
+                  properties: SemanticsProperties(
+                    label: '${label(d)}, ${h.count(d)} из ${h.rule(d).goal}',
+                    textDirection: TextDirection.ltr,
+                    button: true,
+                    onTap: () => grid.onOpen(d),
+                  ),
+                ),
+          ];
+        };
+  @override
+  bool shouldRepaint(_HistoryPaint old) =>
+      grid != old.grid || surface != old.surface;
 }

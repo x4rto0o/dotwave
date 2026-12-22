@@ -1,3 +1,4 @@
+import 'package:ritm/main.dart' show design;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:ritm/store.dart';
@@ -29,6 +30,33 @@ class _Store extends MemoryStore {
 }
 
 void main() {
+  testWidgets('Wide card keeps full touch targets around compact controls', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(360, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final store = _Store();
+    store.db.compact = '0';
+    store.habits.add(Habit(1, 'Прогулка', 1, nowDay));
+    await t.pumpWidget(MaterialApp(home: Today(store)));
+    await t.pumpAndSettle();
+    final mark = find.widgetWithIcon(IconButton, Icons.done_rounded);
+    final glyph = find.byTooltip('Цвет и значок');
+    for (final target in [glyph, mark]) {
+      expect(t.getSize(target), const Size.square(48));
+    }
+    final icon = t.widget<IconButton>(mark).icon;
+    expect(t.getSize(find.byWidget(icon)), const Size.square(34));
+    final badge = find.descendant(of: glyph, matching: find.byType(Container));
+    expect(t.getSize(badge.last), const Size.square(34));
+    expect(t.widget<Text>(find.text('Прогулка')).style!.fontSize, 16);
+    expect(t.getSize(find.byType(HomeMatrix)).width, 296);
+    await t.tapAt(t.getCenter(mark) + const Offset(20, 0));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.done_all_rounded), findsOneWidget);
+  });
+
   testWidgets(
     'Switch views, open calendar and start a note without a check-in',
     (t) async {
@@ -116,13 +144,9 @@ void main() {
           .first,
     );
     expect(size.width / size.height, closeTo(3, .45));
-    expect(find.byType(AspectRatio), findsNWidgets(210));
-    expect(
-      find.byWidgetPredicate(
-        (w) => w is Semantics && w.properties.label?.endsWith('1 из 1') == true,
-      ),
-      findsNWidgets(203),
-    );
+    final matrix = t.widget<HomeMatrix>(find.byType(HomeMatrix));
+    expect(matrix.days.length, 210);
+    expect(matrix.days.where((d) => d <= today && d >= start).length, 203);
     await t.tap(find.text('Прогулка'));
     await t.pumpAndSettle();
     expect(find.text('История прогресса'), findsOneWidget);
@@ -162,8 +186,13 @@ void main() {
     for (final p in periods) {
       final card = find.ancestor(of: find.text(p), matching: find.byType(Card));
       expect(
-        find.descendant(of: card, matching: find.byType(AspectRatio)),
-        findsNWidgets(70),
+        t
+            .widget<HomeMatrix>(
+              find.descendant(of: card, matching: find.byType(HomeMatrix)),
+            )
+            .days
+            .length,
+        70,
       );
       expect(t.getSize(card), t.getSize(find.byType(Card).first));
     }
@@ -185,4 +214,37 @@ void main() {
     await t.pumpAndSettle();
     expect(store.db.compact, '1');
   });
+  for (final width in [320.0, 360.0, 412.0]) {
+    testWidgets('Large Cyrillic at 200% in all modes on $width', (t) async {
+      t.view.physicalSize = Size(width, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final s = _Store();
+      s.habits.add(
+        Habit(1, 'Прогулка по набережной после завтрака', 9, nowDay),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: design(
+            width == 320 ? Brightness.light : Brightness.dark,
+            const Color(0xffeeeeee),
+            width == 412,
+          ),
+          home: MediaQuery(
+            data: MediaQueryData.fromView(t.view)
+                .copyWith(textScaler: TextScaler.linear(2)),
+            child: Today(s),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.getSize(find.byType(Card).first).width, greaterThan(width * .8));
+      expect(s.db.compact, '1');
+      for (final name in ['Последние 5 дней', 'За месяц', 'Настройки']) {
+        await t.tap(find.byTooltip(name));
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
+    });
+  }
 }

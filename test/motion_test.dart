@@ -38,10 +38,13 @@ void main() {
     await t.tap(find.byTooltip('За месяц'));
     await t.pump();
     await t.pump(const Duration(milliseconds: 75));
-    expect(t.getCenter(pill).dx, inExclusiveRange(x, x + 128));
+    expect(t.getCenter(pill).dx, inExclusiveRange(x, x + 320 / 3 * 2));
+    final current = t.getCenter(pill).dx;
     await t.tap(find.byTooltip('Последние 5 дней'));
+    await t.pump();
+    expect(t.getCenter(pill).dx, closeTo(current, .1));
     await t.pumpAndSettle();
-    expect(t.getCenter(pill).dx, closeTo(x + 64, .1));
+    expect(t.getCenter(pill).dx, closeTo(x + 320 / 3, .1));
     expect(find.text('За 5 дней'), findsOneWidget);
   });
   testWidgets('Journal supports interactive edge pop and Android back', (
@@ -106,7 +109,7 @@ void main() {
     await t.tap(find.byTooltip('За месяц'));
     await t.pump();
     await t.pump();
-    expect(t.getCenter(pill).dx, closeTo(x + 128, .1));
+    expect(t.getCenter(pill).dx, closeTo(x + 320 / 3 * 2, .1));
     await t.tap(find.byTooltip('Настройки'));
     await t.pumpAndSettle();
     expect(find.text('Оформление'), findsOneWidget);
@@ -114,4 +117,75 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byTooltip('Карточки'), findsOneWidget);
   });
+  testWidgets('Cancelled press and scroll release the card without writing', (
+    t,
+  ) async {
+    final s = await show(t);
+    final button = find.byTooltip('Отметить');
+    final g = await t.startGesture(t.getCenter(button));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 80));
+    final transforms = find.ancestor(
+      of: button,
+      matching: find.byType(Transform),
+    );
+    expect(
+      t
+          .widgetList<Transform>(transforms)
+          .any((x) => x.transform.entry(0, 0) < .97),
+      true,
+    );
+    await g.cancel();
+    await t.pumpAndSettle();
+    await t.drag(button, const Offset(0, -90));
+    await t.pumpAndSettle();
+    expect(s.habits.single.count(nowDay), 0);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    expect(t.binding.transientCallbackCount, 0);
+  });
+  testWidgets('Motion preference interrupts a live spring', (t) async {
+    final s = MemoryStore();
+    await s.add('Шаги', 1);
+    Future<void> put(bool reduced) => t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData.fromView(t.view)
+              .copyWith(disableAnimations: reduced),
+          child: Today(s),
+        ),
+      ),
+    );
+    await put(false);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('За месяц'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 45));
+    await put(true);
+    await t.pump();
+    final pos = t.getCenter(find.byKey(const ValueKey('activeView')));
+    await t.pumpAndSettle();
+    expect(t.getCenter(find.byKey(const ValueKey('activeView'))), pos);
+    expect(pos.dx, greaterThan(450));
+  });
+
+  testWidgets(
+    'A cancelled back gesture retains the journal and disposes tickers on close',
+    (t) async {
+      await show(t);
+      await t.tap(find.text('Чтение'));
+      await t.pumpAndSettle();
+      final drag = await t.startGesture(const Offset(2, 340));
+      await drag.moveBy(const Offset(32, 0));
+      await t.pump();
+      await drag.moveBy(const Offset(60, 0));
+      await t.pump(const Duration(milliseconds: 150));
+      await drag.cancel();
+      await t.pumpAndSettle();
+      expect(find.text('История прогресса'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+      expect(t.binding.transientCallbackCount, 0);
+    },
+  );
 }

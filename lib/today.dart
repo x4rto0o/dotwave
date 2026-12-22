@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/physics.dart';
 import 'package:cupertino_ui/cupertino_ui.dart'
-    show CupertinoPage, showCupertinoSheet;
+    show CupertinoPage, CupertinoPageRoute, showCupertinoSheet;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -12,13 +13,18 @@ import 'store.dart';
 import 'dart:ui' as ui;
 import 'dart:math' as math;
 
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, File, FileSystemException;
+
+import 'package:flutter/rendering.dart'
+    show RenderRepaintBoundary, SemanticsProperties;
+part 'profile.dart';
 part 'actions.dart';
 part 'motion.dart';
 part 'rewards.dart';
 part 'accounts.dart';
 part 'icon_library.dart';
 part 'views.dart';
+part 'widget_editor.dart';
 part 'reports.dart';
 part 'transfer.dart';
 
@@ -74,11 +80,15 @@ const symbols = [
 ];
 
 const widgets = MethodChannel('dev.ritm/widgets');
-Future<void> refreshWidgets() async {
+Future<void> refreshWidgets([Map<String, String>? committed]) async {
+  final values = committed ?? appearance.value;
   try {
     await widgets.invokeMethod<void>('refresh', {
-      'theme': appearance.value['theme'] ?? 'system',
-      'amoled': appearance.value['amoled'] == '1',
+      'theme': values['theme'] ?? 'system',
+      'accent':
+          0xff000000 |
+          (int.tryParse(values['accent'] ?? '', radix: 16) ?? 0x007aff),
+      'amoled': values['amoled'] == '1',
     });
   } on MissingPluginException {
     debugPrint('Android bridge unavailable');
@@ -119,6 +129,7 @@ class Today extends StatefulWidget {
 }
 
 class _TodayState extends State<Today> with WidgetsBindingObserver {
+  final revision = ValueNotifier(0);
   List<Habit>? items;
   Progression progress = Progression([], nowDay);
   Timer? syncTimer;
@@ -176,12 +187,17 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
     }
   }
 
+  static _TodayState? _channelOwner;
   late final Timer timer;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _channelOwner = this;
     widgets.setMethodCallHandler((call) async {
+      if (call.method == 'marked' && call.arguments == widget.session['db']) {
+        await update();
+      }
       if (call.method == 'shortcut') await quick(call.arguments as String?);
     });
     timer = Timer.periodic(const Duration(seconds: 10), (_) => tick());
@@ -207,28 +223,38 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
   @override
   void dispose() {
     syncTimer?.cancel();
-    widgets.setMethodCallHandler(null);
+    if (_channelOwner == this) {
+      _channelOwner = null;
+      widgets.setMethodCallHandler(null);
+    }
+    revision.dispose();
     timer.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
-  Future<void> update([
+  Future<void> _tail = Future.value();
+  Future<void> update([Future<void> Function()? write, VoidCallback? undo]) =>
+      _tail = _tail.then((_) async {
+        if (mounted) await _update(write, undo);
+      });
+  Future<void> _update([
     Future<void> Function()? write,
     VoidCallback? undo,
   ]) async {
-    if (busy) return;
+    if (!mounted) return;
     busy = true;
     final messenger = ScaffoldMessenger.of(context)..removeCurrentSnackBar();
     try {
       if (write != null) await write();
-      unawaited(refreshWidgets());
       final data = await widget.store.read();
       try {
         prefs = await db.settings();
       } on UnsupportedError {
         prefs = {};
       }
+      if (!mounted) return;
+      unawaited(refreshWidgets(prefs));
       if (Platform.isAndroid && (!loaded || write != null)) {
         try {
           await schedule();
@@ -240,6 +266,10 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
       }
       if (!loaded) {
         loaded = true;
+        final initial = prefs['startMode'] == 'last'
+            ? prefs['lastMode']
+            : prefs['startMode'];
+        viewMode = int.tryParse(initial ?? '')?.clamp(0, 2) ?? 0;
         WidgetsBinding.instance.addPostFrameCallback((_) async {
           if (!mounted) return;
           try {
@@ -289,9 +319,12 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
         if (!data.any((h) => h.id == filter && !h.archived)) filter = null;
         today = dayOf(DateTime.now());
       });
+      revision.value++;
       if (undo != null) {
         messenger.showSnackBar(
           SnackBar(
+            persist: MediaQuery.accessibleNavigationOf(context),
+            duration: const Duration(seconds: 3),
             content: Text(notice),
             action: SnackBarAction(label: 'Отменить', onPressed: undo),
           ),
@@ -376,16 +409,46 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
     );
   }
 
-  void change(Habit h, int day, int next) {
-    final old = h.count(day);
-    if (next == old) return;
+  final _effects = <int, int>{};
+  void change(Habit h, int day, int next, {int step = 0}) {
+    final delta = step != 0 ? step : next - h.count(day);
+    if (delta == 0) return;
+    late Habit before;
+    late int old, value;
+    bool changed = false;
     update(
-      () => widget.store.set(h, day, next),
-      () => update(
-        () => h.events.isEmpty
-            ? widget.store.set(h, day, old)
-            : db.restoreEvents(h, day, next),
-      ),
+      () async {
+        final current = active.where((v) => v.id == h.id).firstOrNull;
+        if (current == null) return;
+        before = current;
+        old = current.count(day);
+        final goal = current.rule(day).goal;
+        value = step != 0
+            ? (goal == 1 ? 1 - old : (old + delta).clamp(0, goal))
+            : next;
+        if (old == value) return;
+        await db.set(current, day, value);
+        changed = true;
+        if (!mounted) return;
+        if (day == today && value > old) {
+          _effects[h.id] = (_effects[h.id] ?? 0) + 1;
+          if (value >= goal && old < goal && prefs['haptic'] != '0') {
+            unawaited(HapticFeedback.lightImpact());
+          }
+        }
+      },
+      () {
+        if (!changed) return;
+        update(() async {
+          final current = active.where((v) => v.id == h.id).firstOrNull;
+          if (current == null || current.count(day) != value) return;
+          if (before.events.isEmpty) {
+            await db.set(current, day, old);
+          } else {
+            await db.restoreEvents(before, day, value);
+          }
+        });
+      },
     );
   }
 
@@ -431,152 +494,120 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
         )
         .toList();
     final done = list.where((v) => v.count(today) >= v.goal).length;
-    final compact = prefs['compact'] == '1';
-    final home = ListView(
+    final compact =
+        prefs['compact'] == '1' &&
+        MediaQuery.textScalerOf(context).scale(16) <= 20;
+    final home = CustomScrollView(
       key: PageStorageKey(('habits', viewMode, compact)),
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 104),
-      children: [
-        if (category != null || active.any((v) => v.extras['category'] != null))
-          Wrap(
-            spacing: 6,
-            children: [
-              for (final c in <String?>{
-                null,
-                category,
-                ...active.map((v) => v.extras['category']),
-              })
-                ChoiceChip(
-                  label: Text(c ?? 'Все'),
-                  selected: category == c,
-                  onSelected: (_) => paint(() => category = c),
-                ),
-            ],
+      slivers: [
+        SliverPersistentHeader(
+          pinned: true,
+          delegate: _TodayHeader(
+            today,
+            done,
+            list.length,
+            MediaQuery.textScalerOf(context).scale(16) / 16,
+            prefs['summary'] != '0',
           ),
-        AnimatedSize(
-          alignment: Alignment.topCenter,
-          duration: _motionTime(context, 250),
-          curve: _settle,
-          child: searching
-              ? TextField(
-                  autofocus: true,
-                  onChanged: (s) => paint(() => query = s),
-                  decoration: const InputDecoration(
-                    hintText: 'Найти привычку',
-                    prefixIcon: Icon(Icons.search),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 130),
+          sliver: SliverList.list(
+            children: [
+              if (category != null ||
+                  active.any((v) => v.extras['category'] != null))
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final c in <String?>{
+                      null,
+                      category,
+                      ...active.map((v) => v.extras['category']),
+                    })
+                      ChoiceChip(
+                        label: Text(c ?? 'Все'),
+                        selected: category == c,
+                        onSelected: (_) => paint(() => category = c),
+                      ),
+                  ],
+                ),
+              AnimatedSize(
+                alignment: Alignment.topCenter,
+                duration: _motionTime(context, 250),
+                curve: _settle,
+                child: searching
+                    ? TextField(
+                        autofocus: true,
+                        onChanged: (s) => paint(() => query = s),
+                        decoration: const InputDecoration(
+                          hintText: 'Найти привычку',
+                          prefixIcon: Icon(Icons.search),
+                        ),
+                      )
+                    : const SizedBox(width: double.infinity),
+              ),
+              const SizedBox(height: 8),
+              if (items == null)
+                const LinearProgressIndicator()
+              else if (list.isEmpty)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.spa_outlined,
+                          color: Theme.of(context).colorScheme.primary,
+                          size: 42,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          query.isEmpty
+                              ? 'С чего начнём?'
+                              : 'Ничего не найдено',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: add,
+                          icon: const Icon(Icons.add),
+                          label: const Text('Создать привычку'),
+                        ),
+                        if (active.isEmpty)
+                          TextButton(
+                            onPressed: () => transfer(false),
+                            child: const Text('Восстановить из копии'),
+                          ),
+                      ],
+                    ),
                   ),
                 )
-              : const SizedBox(width: double.infinity),
-        ),
-        const SizedBox(height: 8),
-        if (list.isNotEmpty)
-          Row(
-            children: [
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: Text(
-                    '${weekdays[dateOf(today).weekday - 1]}, ${label(today)}',
-                    style: Theme.of(context).textTheme.titleLarge
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                  ),
-                ),
-              ),
-              Tooltip(
-                message: 'Выполнено сегодня',
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox.square(
-                        dimension: 18,
-                        child: TweenAnimationBuilder<double>(
-                          tween: Tween(end: done / list.length),
-                          duration: _motionTime(context, 390),
-                          curve: _settle,
-                          builder: (_, value, _) => CircularProgressIndicator(
-                            value: value,
-                            backgroundColor: Theme.of(context)
-                                .colorScheme
-                                .outlineVariant,
-                            strokeWidth: 3,
-                            strokeCap: StrokeCap.round,
-                          ),
+              else ...[
+                if (viewMode == 1)
+                  fiveDays(list)
+                else if (viewMode == 2)
+                  monthsView(list)
+                else if (!compact)
+                  for (final v in list)
+                    Builder(key: ValueKey(v.id), builder: (_) => card(v, today))
+                else
+                  for (int i = 0; i < list.length; i += 2)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: card(list[i], today, small: true)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: i + 1 < list.length
+                              ? card(list[i + 1], today, small: true)
+                              : const SizedBox(),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      _Swap((
-                        done,
-                        list.length,
-                      ), Text('$done из ${list.length}')),
-                    ],
-                  ),
-                ),
-              ),
+                      ],
+                    ),
+              ],
             ],
           ),
-        const SizedBox(height: 14),
-        if (items == null)
-          const LinearProgressIndicator()
-        else if (list.isEmpty)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                children: [
-                  Icon(
-                    Icons.spa_outlined,
-                    color: Theme.of(context).colorScheme.primary,
-                    size: 42,
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    query.isEmpty ? 'С чего начнём?' : 'Ничего не найдено',
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: add,
-                    icon: const Icon(Icons.add),
-                    label: const Text('Создать привычку'),
-                  ),
-                  if (active.isEmpty)
-                    TextButton(
-                      onPressed: () => transfer(false),
-                      child: const Text('Восстановить из копии'),
-                    ),
-                ],
-              ),
-            ),
-          )
-        else ...[
-          if (viewMode == 1)
-            fiveDays(list)
-          else if (viewMode == 2)
-            monthsView(list)
-          else if (!compact)
-            for (final v in list) card(v, today)
-          else
-            for (int i = 0; i < list.length; i += 2)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: card(list[i], today, small: true)),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: i + 1 < list.length
-                        ? card(list[i + 1], today, small: true)
-                        : const SizedBox(),
-                  ),
-                ],
-              ),
-        ],
+        ),
       ],
     );
     void back() => paint(() {
@@ -643,7 +674,7 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
                 for (final n in [1, 2])
                   CheckedPopupMenuItem<String>(
                     value: n == 2 ? '1' : '0',
-                    checked: compact == (n == 2),
+                    checked: (prefs['compact'] == '1') == (n == 2),
                     child: Text(
                       n == 1 ? '1 привычка в ряду' : '2 привычки в ряду',
                     ),
@@ -690,9 +721,8 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
 
     final secondaryKey = ValueKey((tab, h?.id));
     final reduce = MediaQuery.disableAnimationsOf(context);
-    Page<void> page(LocalKey key, Widget child) => reduce
-        ? _InstantPage(key: key, child: child)
-        : CupertinoPage<void>(key: key, child: child);
+    Page<void> page(LocalKey key, Widget child) =>
+        _MotionPage(key: key, child: child, reduced: reduce);
     return PopScope(
       canPop: h == null && tab == 0 && !searching,
       onPopInvokedWithResult: (popped, result) {
@@ -700,10 +730,7 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
       },
       child: Navigator(
         pages: [
-          page(
-            const ValueKey('home'),
-            frame(_Swap((viewMode, compact), home, page: true)),
-          ),
+          page(const ValueKey('home'), frame(_ModeBody(viewMode, home))),
           if (h != null)
             page(secondaryKey, frame(journal(h), h: h))
           else if (tab != 0)
@@ -731,6 +758,7 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
     bool small = false,
     bool wide = false,
     bool journalView = false,
+    Map<String, String>? options,
   }) {
     const rows = 7;
     final cols = wide ? 30 : 10;
@@ -749,6 +777,19 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
         dates.reversed.every((d) => h.count(d) >= h.rule(d).goal)) {
       dates.setRange(0, dates.length - rows, dates, rows);
       dates.fillRange(dates.length - rows, dates.length, day + 1);
+    }
+    if (!journalView) {
+      final opts = options ?? prefs;
+      return HomeMatrix(
+        days: dates,
+        habit: h,
+        today: day,
+        onOpen: (d) => point(h, d),
+        pulse: _effects[h.id] ?? 0,
+        tone: habitAccent(h, Theme.of(context).colorScheme),
+        square: opts["shape"] == "square",
+        large: opts["size"] == "large",
+      );
     }
     return Column(
       children: [
@@ -789,7 +830,13 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
           Row(
             children: [
               for (int c = 0; c < cols; c++)
-                cell(h, dates[c * rows + r], day, small || wide),
+                cell(
+                  h,
+                  dates[c * rows + r],
+                  day,
+                  small || wide,
+                  options ?? prefs,
+                ),
             ],
           ),
       ],
@@ -801,162 +848,261 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
     int day, {
     bool small = false,
     bool journalView = false,
+    Map<String, String>? sample,
   }) {
+    final opts = sample ?? prefs;
+    final airy = opts['density'] == 'air', dense = opts['density'] == 'dense';
+    final showGrid = journalView || opts['matrix'] != '0';
+    final large = MediaQuery.textScalerOf(context).scale(16) > 20;
     final wide = !small && !journalView;
+    // Keep the touch targets at 48 even when the visible controls are smaller.
+    final headerSize = dense
+        ? 32.0
+        : airy
+        ? 38.0
+        : 34.0;
+    final inset = wide ? (48 - headerSize) / 2 : 0.0;
     final value = h.count(day), complete = value >= h.goal;
     final scheme = Theme.of(context).colorScheme;
     final accent = habitAccent(h, scheme), foreground = contrastInk(accent);
-    final controls = SizedBox(
-      height: wide ? 38 : 48,
-      child: Row(
-        children: [
-          if (h.goal > 1)
-            SizedBox(
-              width: wide
-                  ? 28
-                  : small
-                  ? 32
-                  : 44,
-              child: IconButton(
-                padding: EdgeInsets.zero,
-                tooltip: 'Уменьшить',
-                color: accent,
-                onPressed: value == 0 ? null : () => change(h, day, value - 1),
-                icon: const Icon(Icons.remove),
+    final controls = _Press(
+      child: SizedBox(
+        height: large ? 64 : 48,
+        child: Row(
+          children: [
+            if (h.goal > 1)
+              SizedBox(
+                width: 48,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  tooltip: 'Уменьшить',
+                  color: accent,
+                  onPressed: value == 0
+                      ? null
+                      : () => change(h, day, value - 1, step: -1),
+                  icon: const Icon(Icons.remove),
+                ),
               ),
-            ),
-          Expanded(
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                backgroundColor: accent,
-                foregroundColor: foreground,
-                disabledBackgroundColor: accent,
-                disabledForegroundColor: foreground,
-              ),
-              onPressed: h.extras.containsKey('unit')
-                  ? () => edit(h, day)
-                  : complete && h.goal > 1
-                  ? null
-                  : () => change(h, day, complete ? 0 : value + 1),
-              child: _Swap(
-                value,
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    h.extras.containsKey('unit')
-                        ? '$value / ${h.goal} ${h.extras['unit']}'
-                        : h.goal == 1
-                        ? (complete
-                              ? '✓ Готово'
-                              : h.extras['quit'] == '1'
-                              ? 'Устоял'
-                              : 'Отметить')
-                        : '$value / ${h.goal}  ${complete ? "✓" : "＋"}',
-                  ),
+            Expanded(
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  minimumSize: wide && !large ? Size(48, headerSize) : null,
+                  tapTargetSize: wide ? MaterialTapTargetSize.padded : null,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  backgroundColor: accent,
+                  foregroundColor: foreground,
+                  disabledBackgroundColor: accent,
+                  disabledForegroundColor: foreground,
+                ),
+                onPressed: h.extras.containsKey('unit')
+                    ? () => edit(h, day)
+                    : complete && h.goal > 1
+                    ? null
+                    : () => change(h, day, complete ? 0 : value + 1, step: 1),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (wide && h.goal > 1) ...[
+                      SizedBox.square(
+                        dimension: airy ? 22 : 17,
+                        child: _Physics(
+                          value / h.goal,
+                          (v, _, _) => _Ring(v, foreground),
+                          kind: _Spring.slide,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Flexible(
+                      child: _Swap(
+                        value,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            h.extras.containsKey('unit')
+                                ? '$value / ${h.goal} ${h.extras['unit']}'
+                                : h.goal == 1
+                                ? (complete
+                                      ? '✓ Готово'
+                                      : h.extras['quit'] == '1'
+                                      ? 'Устоял'
+                                      : 'Отметить')
+                                : '$value / ${h.goal}  ${complete ? "✓" : "＋"}',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
+    final periodLabel = ['за день', 'за неделю', 'за месяц'][h.period];
+    final numeric = opts['numbers'] != '0' || !showGrid;
+    final info = [
+      if (numeric) '$value из ${h.goal} $periodLabel',
+      if (opts['streak'] == '1') 'Серия · ${h.streak(day)} ${units[h.period]}',
+    ].join('  ·  ');
     final streak = Text(
-      'Серия · ${h.streak(day)} ${units[h.period]}',
+      opts['streak'] == '0'
+          ? '$value из ${h.goal} $periodLabel'
+          : 'Серия · ${h.streak(day)} ${units[h.period]}',
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: Theme.of(context).textTheme.bodySmall,
     );
     return _Press(
       key: ValueKey(h.id),
-      factor: .979,
+      factor: .987,
       child: Card(
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        color: scheme.surfaceContainer,
+        margin: EdgeInsets.only(bottom: dense ? 8 : 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        color: airy ? scheme.surfaceContainerHigh : scheme.surfaceContainer,
         child: InkWell(
           borderRadius: BorderRadius.circular(16),
           onLongPress: () => menu(h),
           onTap: journalView ? null : () => openHabit(h),
           child: _Sheen(
-            radius: 16,
-            tint: Color(h.color),
+            radius: 20,
+            tint: dense ? null : Color(h.color),
             child: Padding(
               padding: wide
-                  ? const EdgeInsets.symmetric(horizontal: 14, vertical: 7)
+                  ? EdgeInsets.symmetric(
+                      horizontal: (dense ? 12 : 16) - inset,
+                      vertical: airy ? 8 : 0,
+                    )
                   : EdgeInsets.all(small ? 9 : 16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   SizedBox(
-                    height: wide ? 38 : null,
+                    height: wide && !large && !airy && opts['streak'] != '1'
+                        ? 48
+                        : null,
                     child: Row(
                       children: [
                         Tooltip(
                           message: 'Цвет и значок',
-                          child: InkWell(
-                            onTap: () => style(h),
-                            child: Container(
-                              width: small ? 26 : 38,
-                              height: small ? 26 : 38,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: scheme.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(32),
-                              ),
-                              child: habitGlyph(
-                                h.icon,
-                                accent,
-                                small ? 18 : 24,
+                          child: _Press(
+                            child: InkWell(
+                              onTap: () => style(h),
+                              child: Padding(
+                                padding: EdgeInsets.all(inset),
+                                child: Container(
+                                  width: wide
+                                      ? headerSize
+                                      : small
+                                      ? 32
+                                      : 48,
+                                  height: wide ? headerSize : 48,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(32),
+                                  ),
+                                  child: habitGlyph(
+                                    h.icon,
+                                    accent,
+                                    small
+                                        ? 18
+                                        : wide
+                                        ? 19
+                                        : 24,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                        SizedBox(width: small ? 6 : 11),
+                        SizedBox(
+                          width: wide
+                              ? 3
+                              : small
+                              ? 6
+                              : 11,
+                        ),
                         Expanded(
-                          child: Text(
-                            h.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: small ? 15 : 19,
-                              color: scheme.onSurface,
-                              fontWeight: FontWeight.bold,
-                            ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                h.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: small
+                                      ? 15
+                                      : wide
+                                      ? (dense ? 14 : 16)
+                                      : dense
+                                      ? 16
+                                      : 18,
+                                  color: scheme.onSurface,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (wide && info.isNotEmpty)
+                                Text(
+                                  info,
+                                  style: Theme.of(context).textTheme.bodySmall
+                                      ?.copyWith(
+                                        fontSize: 11,
+                                        color: scheme.onSurfaceVariant,
+                                        fontFeatures: const [
+                                          ui.FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                  maxLines: large || opts['streak'] == '1'
+                                      ? 3
+                                      : 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                            ],
                           ),
                         ),
                         if (wide) ...[
                           if (h.goal == 1 && !h.extras.containsKey('unit'))
-                            _Sheen(
-                              radius: 100,
+                            _Press(
                               child: IconButton(
                                 tooltip: complete
                                     ? 'Снять отметку'
                                     : 'Отметить',
                                 onPressed: () =>
-                                    change(h, day, complete ? 0 : 1),
+                                    change(h, day, complete ? 0 : 1, step: 1),
                                 style: IconButton.styleFrom(
                                   padding: EdgeInsets.zero,
-                                  minimumSize: const Size(38, 38),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(32),
-                                  ),
+                                  minimumSize: Size.square(headerSize),
+                                  fixedSize: Size.square(headerSize),
+                                  tapTargetSize: MaterialTapTargetSize.padded,
+                                  shape: const CircleBorder(),
                                   backgroundColor: accent,
                                   foregroundColor: foreground,
                                 ),
-                                icon: _Swap(
-                                  complete,
-                                  Icon(
-                                    complete
-                                        ? Icons.done_all_rounded
-                                        : Icons.done_rounded,
-                                    color: foreground,
+                                icon: _Sheen(
+                                  radius: 100,
+                                  child: Center(
+                                    child: _Check(
+                                      _effects[h.id] ?? 0,
+                                      complete,
+                                      Icon(
+                                        complete
+                                            ? Icons.done_all_rounded
+                                            : Icons.done_rounded,
+                                        size: 20,
+                                        color: foreground,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
                             )
-                          else
-                            SizedBox(width: 108, child: controls),
+                          else if (!large)
+                            SizedBox(width: 116, child: controls),
                         ] else
                           SizedBox(
                             width: small ? 25 : 38,
@@ -971,12 +1117,31 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
                     ),
                   ),
                   if (wide) ...[
-                    const SizedBox(height: 5),
-                    grid(h, day, wide: true),
+                    if (large && (h.goal > 1 || h.extras.containsKey("unit")))
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: inset),
+                        child: controls,
+                      ),
+                    if (showGrid) ...[
+                      if (airy) const SizedBox(height: 6),
+                      Padding(
+                        padding: EdgeInsets.symmetric(horizontal: inset),
+                        child: grid(h, day, wide: true, options: opts),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
                   ] else ...[
                     streak,
-                    const SizedBox(height: 10),
-                    grid(h, day, small: small, journalView: journalView),
+                    if (showGrid) ...[
+                      const SizedBox(height: 8),
+                      grid(
+                        h,
+                        day,
+                        small: small,
+                        journalView: journalView,
+                        options: opts,
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     controls,
                   ],
@@ -996,16 +1161,65 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
   Color contrastInk(Color color) =>
       color.computeLuminance() > .179 ? Colors.black : Colors.white;
 
-  Widget cell(Habit h, int d, int day, bool small) {
+  Future<void> point(Habit h, int d) async {
+    final events = h.events.where((e) {
+      final date = e['day'] as int;
+      return date >= h.first(d) && date <= h.last(d);
+    });
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text(
+                h.period == 0
+                    ? full(d)
+                    : '${full(h.first(d))} – ${full(h.last(d))}',
+              ),
+              subtitle: Text('${h.count(d)} из ${h.rule(d).goal}'),
+              trailing: const Icon(Icons.edit_outlined),
+              onTap: () {
+                Navigator.pop(ctx);
+                edit(h, d);
+              },
+            ),
+            for (final e in events)
+              ListTile(
+                title: Text(
+                  e['note'] == '' ? 'Выполнено' : e['note'] as String,
+                ),
+                subtitle: Text(full(e['day'] as int)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  logDialog(h, entry: e);
+                },
+              ),
+            if (events.isEmpty)
+              const ListTile(title: Text('За этот период записей нет')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget cell(Habit h, int d, int day, bool small, Map<String, String> opts) {
     final scheme = Theme.of(context).colorScheme;
     final tone = habitAccent(h, scheme);
     final target = h.rule(d).goal;
     final active = d >= h.start && d <= day;
     final v = active ? h.count(d) : 0;
     final dot = Container(
-      margin: EdgeInsets.all(small ? 1 : 2),
+      margin: EdgeInsets.all(
+        (small ? 1.0 : 2.0) * (opts["size"] == "large" ? .45 : 1),
+      ),
       decoration: BoxDecoration(
-        shape: BoxShape.circle,
+        shape: opts['shape'] == 'square' ? BoxShape.rectangle : BoxShape.circle,
+        borderRadius: opts['shape'] == 'square'
+            ? BorderRadius.circular(small ? 2 : 5)
+            : null,
         border: d == day ? Border.all(color: tone, width: small ? 1 : 2) : null,
         color: !active
             ? tone.withValues(alpha: .20)
@@ -1015,7 +1229,15 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
                 .28 + .72 * (v / target).clamp(0, 1),
               ),
       ),
-      child: small || v == 0
+      child: small && v > 0 && v < target
+          ? Center(
+              child: FractionallySizedBox(
+                widthFactor: .65,
+                heightFactor: .2,
+                child: ColoredBox(color: contrastInk(tone)),
+              ),
+            )
+          : small || v == 0
           ? null
           : Icon(
               v >= target ? Icons.check : Icons.remove,
@@ -1029,9 +1251,13 @@ class _TodayState extends State<Today> with WidgetsBindingObserver {
         child: Semantics(
           label: active ? '${label(d)}, $v из $target' : null,
           child: InkWell(
-            onTap: active ? () => edit(h, d) : null,
+            onTap: active ? () => point(h, d) : null,
             child: d == day
-                ? _LiveDot(key: ValueKey((h.id, d)), value: v, child: dot)
+                ? _LiveDot(
+                    key: ValueKey((h.id, d)),
+                    value: _effects[h.id] ?? 0,
+                    child: dot,
+                  )
                 : dot,
           ),
         ),

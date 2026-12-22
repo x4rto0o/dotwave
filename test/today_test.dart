@@ -80,4 +80,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('0 из 1'), findsOneWidget);
   });
+  testWidgets('Fast taps queue increments and undo only the last one', (
+    t,
+  ) async {
+    final s = MemoryStore();
+    await s.add('Вода', 8);
+    await t.pumpWidget(MaterialApp(home: Today(s)));
+    await t.pumpAndSettle();
+    for (int i = 0; i < 5; i++) {
+      await t.tap(find.textContaining('0 / 8'));
+    }
+    await t.pumpAndSettle();
+    expect(s.habits.single.count(nowDay), 5);
+    await t.tap(find.text('Отменить'));
+    await t.pumpAndSettle();
+    expect(s.habits.single.count(nowDay), 4);
+  });
 }

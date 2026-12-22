@@ -113,11 +113,17 @@ void main() {
     final h = Habit(1, 'Вода', 4, day - 1);
     s.habits.add(h);
     await show(t, s);
-    final cells = find.byWidgetPredicate(
-      (w) => w is Semantics && w.properties.label?.contains('из 4') == true,
+    final grid = find.byType(HomeMatrix);
+    final days = t.widget<HomeMatrix>(grid).days;
+    expect(days.where((d) => d >= h.start && d <= day).length, 2);
+    final i = days.indexOf(day - 1);
+    final pitch = t.getSize(grid).height / 7;
+    await t.tapAt(
+      t.getTopLeft(grid) + Offset((i ~/ 7 + .5) * pitch, (i % 7 + .5) * pitch),
     );
-    expect(cells, findsNWidgets(2));
-    await tap(t, find.bySemanticsLabel('${label(day - 1)}, 0 из 4'));
+    await t.pumpAndSettle();
+    expect(find.text(full(day - 1)), findsOneWidget);
+    await tap(t, find.byIcon(Icons.edit_outlined));
     await tap(t, find.text('4 из 4'));
     expect(h.streak(day), 1);
     await tap(t, find.text('Отменить'));

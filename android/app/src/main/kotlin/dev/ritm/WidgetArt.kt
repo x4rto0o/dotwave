@@ -35,18 +35,20 @@ internal object WidgetArt {
         return bitmap
     }
 
-    fun panel(width:Int,height:Int,dark:Boolean,black:Boolean,tone:Int):Bitmap {
+    fun panel(width:Int,height:Int,dark:Boolean,black:Boolean,tone:Int,style:WidgetStyle):Bitmap {
         // Keep the RemoteViews bitmap budget bounded even on large launchers.
-        val scale = minOf(2f,720f/maxOf(width,height))
+        val scale = minOf(1.6f,480f/maxOf(width,height))
         val bitmap = Bitmap.createBitmap((width*scale).roundToInt(),(height*scale).roundToInt(),Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.scale(scale,scale)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.color = when {
             black -> 0xff101012.toInt()
-            dark -> 0xff2b2b30.toInt()
+            dark -> 0xff1c1c1e.toInt()
             else -> Color.WHITE
         }
+        if(style.background=="tint") paint.color=androidx.core.graphics.ColorUtils.blendARGB(paint.color,tone,.1f)
+        paint.alpha=255*style.opacity/100
         val bounds = RectF(.55f,.55f,width-.55f,height-.55f)
         canvas.drawRoundRect(bounds,16f,16f,paint)
         paint.style = Paint.Style.STROKE
@@ -58,12 +60,24 @@ internal object WidgetArt {
         return bitmap
     }
 
+    fun ring(tone:Int,value:Int,goal:Int):Bitmap{
+        val b=Bitmap.createBitmap(160,160,Bitmap.Config.ARGB_8888)
+        val canvas=Canvas(b)
+        val brush=Paint(Paint.ANTI_ALIAS_FLAG).apply{
+            color=tone;style=Paint.Style.STROKE;strokeWidth=10f;strokeCap=Paint.Cap.ROUND;alpha=55
+        }
+        canvas.drawCircle(80f,80f,73f,brush)
+        brush.alpha=255
+        canvas.drawArc(7f,7f,153f,153f,-90f,360f*value/goal,false,brush)
+        return b
+    }
+
     fun history(c:Context,item:Item,width:Int,height:Int,color:Int):Bitmap {
         // Match the square card at every size. Never stretch the grid to fill a slot.
         val density = c.resources.displayMetrics.density
         val pitch = (12.5f*density).roundToInt()
-        val rows = WidgetGrid.cells(height, density, pitch, 40)
-        val cols = WidgetGrid.cells(width, density, pitch, 48)
+        val rows = WidgetGrid.cells(height, density, pitch, 7)
+        val cols = WidgetGrid.cells(width, density, pitch, 24)
         val bitmap = Bitmap.createBitmap(c.resources.displayMetrics,cols*pitch,rows*pitch,Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)

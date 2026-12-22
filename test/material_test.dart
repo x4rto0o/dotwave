@@ -22,16 +22,14 @@ void main() {
             const Color(0xff007aff),
             p['amoled'] == '1',
           ),
-          home: AppearancePage(
-            save: (k, v) async {
-              saved[k] = v;
-            },
-          ),
+          home: AppearancePage(save: (v) async => saved.addAll(v)),
         ),
       ),
     );
     expect(find.text('Стиль'), findsNothing);
     final standard = Theme.of(t.element(find.text('AMOLED')));
+    await t.ensureVisible(find.text('AMOLED'));
+    await t.pumpAndSettle();
     await t.tap(find.text('AMOLED'));
     await t.pumpAndSettle();
     expect(
@@ -48,6 +46,8 @@ void main() {
       black.dialogTheme.backgroundColor,
       isNot(standard.dialogTheme.backgroundColor),
     );
+    await t.ensureVisible(find.text('По умолчанию'));
+    await t.pumpAndSettle();
     await t.tap(find.text('По умолчанию'));
     await t.pumpAndSettle();
     expect(
@@ -55,15 +55,20 @@ void main() {
       standard.scaffoldBackgroundColor,
     );
     await t.ensureVisible(find.text('Свой цвет'));
+    await t.pumpAndSettle();
     await t.tap(find.text('Свой цвет'));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), '#ab12cd');
     await t.pumpAndSettle();
-    await t.tap(find.text('Применить'));
+    await t.tap(find.text('Применить').last);
     await t.pumpAndSettle();
-    expect(saved['accent'], 'AB12CD');
+    expect(saved, isEmpty);
+    expect(appearance.value['accent'], 'AB12CD');
     await t.ensureVisible(find.byTooltip('#007AFF'));
+    await t.pumpAndSettle();
     await t.tap(find.byTooltip('#007AFF'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Применить'));
     await t.pumpAndSettle();
     expect(saved['accent'], '');
     expect(
@@ -92,19 +97,14 @@ void main() {
       await t.pumpWidget(MaterialApp(theme: style, home: Today(store)));
       await t.pumpAndSettle();
       expect(find.text('Чтение'), findsOneWidget);
-      expect(find.byType(AspectRatio), findsNWidgets(210));
-      Finder dots(BoxShape shape) => find.byWidgetPredicate(
-        (w) =>
-            w is Container &&
-            w.decoration is BoxDecoration &&
-            (w.decoration as BoxDecoration).shape == shape,
-      );
+      final matrix = t.widget<HomeMatrix>(find.byType(HomeMatrix));
+      expect(matrix.days.length, 210);
       expect(find.byType(NavigationBar), findsNothing);
       expect(
         t.getSize(find.byKey(const ValueKey('iosDock'))).width,
         lessThan(320),
       );
-      expect(dots(BoxShape.circle), findsNWidgets(210));
+      expect(matrix.square, isFalse);
       expect(t.takeException(), isNull);
     });
   }

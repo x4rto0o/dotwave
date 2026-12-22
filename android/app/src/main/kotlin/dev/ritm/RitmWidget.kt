@@ -1,6 +1,5 @@
 package dev.ritm
 
-import java.time.LocalDate
 import org.json.JSONArray
 import android.app.*
 import android.graphics.*
@@ -36,7 +35,7 @@ internal object WidgetData {
     }
 
     // Flutter owns creation and migration. Never create an empty database from the widget.
-    fun items(c: Context, mark: Long? = null): List<Item> {
+    fun items(c: Context, mark: Long? = null, expected:Int?=null): List<Item> {
         val file = c.getDatabasePath(Accounts.database(c))
         if (!file.exists()) return emptyList()
         return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
@@ -66,15 +65,10 @@ internal object WidgetData {
                             val rule=rules.getJSONArray(index)
                             val p=rule.getInt(2)
                             val target=rule.getInt(1)
-                            val date=LocalDate.ofEpochDay(cursor)
-                            val begin=maxOf(rule.getLong(0),when(p){
-                                1 -> cursor-date.dayOfWeek.value+1
-                                2 -> date.withDayOfMonth(1).toEpochDay()
-                                else -> cursor
-                            })
+                            val begin=WidgetGrid.periodStart(cursor,p,rule.getLong(0))
                             var sum=(begin..cursor).sumOf { counts[it] ?: 0 }
                             if(cursor==day){
-                                if(mark==id && sum<target){
+                                if(mark==id && sum<target && sum==expected){
                                     val now=java.time.LocalTime.now()
                                     db.execSQL("INSERT INTO log(id,habit,day,minute,changed) VALUES(lower(hex(randomblob(16))),?,?,?,?)",
                                         arrayOf<Any>(id,day,now.hour*60+now.minute,System.currentTimeMillis()))
@@ -129,7 +123,7 @@ internal object WidgetData {
         val legacy = data.getLong(id.toString(), -1L)
         val ids = saved?.split(",")?.mapNotNull { it.toLongOrNull() }
             ?: listOf(legacy)
-        return ids.filter { it > 0 }.distinct().take(limit(c,id))
+        return ids.filter { it > 0 }.distinct().take(12)
     }
 
     fun shown(c:Context,id:Int):List<Long> =
@@ -143,11 +137,63 @@ internal object WidgetData {
             .remove(id.toString()).remove("page$id").apply()
     }
 
-    private fun render(c: Context, id: Int, all: List<Item>): RemoteViews {
+    fun style(c:Context,id:Int):WidgetStyle {
+        val raw=prefs(c).getString("style$id",null)?:return WidgetStyle()
+        return runCatching {
+            val obj=org.json.JSONObject(raw)
+            WidgetStyle.read(obj.keys().asSequence().associateWith { obj.get(it) })
+        }.getOrDefault(WidgetStyle())
+    }
+
+    fun configure(c:Context,id:Int,profile:String,selected:List<Long>,options:Map<*,*>) {
+        require(profile==Accounts.database(c) && id in ids(c))
+        val current=items(c).map { it.id }
+        require(selected.isNotEmpty() && selected.size<=12 && selected.all { it in current })
+        check(prefs(c).edit().putString("habits$id",selected.distinct().joinToString(","))
+            .putString("style$id",org.json.JSONObject(WidgetStyle.read(options).values()).toString())
+            .remove(id.toString()).remove("shown$id").commit())
+        refresh(c,only=id)
+    }
+
+    // An instance can have preferences in dormant accounts as well.
+    fun move(c:Context,from:Int,to:Int?=null) {
+        val directory=java.io.File(c.applicationInfo.dataDir,"shared_prefs")
+        val names=directory.listFiles().orEmpty().filter {
+            it.name.startsWith("widget_choices") && it.extension=="xml"
+        }.map { it.nameWithoutExtension }
+        val stores=names.map { c.getSharedPreferences(it,Context.MODE_PRIVATE) } + prefs(c)
+        for(p in stores.distinct()){
+            val edit=p.edit()
+            for((i,key) in WidgetStyle.keys(from).withIndex()){
+                if(to!=null && key!="shown$from"){
+                    val dest=WidgetStyle.keys(to)[i]
+                    when(val v=p.all[key]){
+                        is String -> edit.putString(dest,v)
+                        is Long -> edit.putLong(dest,v)
+                        is Int -> edit.putInt(dest,v)
+                    }
+                }
+                edit.remove(key)
+            }
+            edit.apply()
+        }
+    }
+
+    fun clearViews(c:Context){
+        for(id in ids(c)){
+            val view=RemoteViews(c.packageName,R.layout.widget_rows)
+            view.removeAllViews(R.id.rows)
+            AppWidgetManager.getInstance(c).updateAppWidget(id,view)
+        }
+    }
+
+    fun render(
+        c: Context, id: Int, all: List<Item>,
+        options: Bundle = AppWidgetManager.getInstance(c).getAppWidgetOptions(id),
+        square: Boolean = limit(c, id) == 1
+    ): RemoteViews {
         val data = prefs(c)
-        val max = limit(c,id)
-        val square = max == 1
-        val options = AppWidgetManager.getInstance(c).getAppWidgetOptions(id)
+        val max = if (square) 1 else 3
         val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT,110)
         val width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,if(square)110 else 250)
         var selected = selection(c,id)
@@ -157,12 +203,13 @@ internal object WidgetData {
             selected = all.take(count).map { it.id }
             saveSelection(c,id,selected)
         }
-        val dark = when(data.getString("theme","system")){
+        val style=style(c,id)
+        val dark = when(if(style.theme=="app")data.getString("theme","system") else style.theme){
             "light" -> false
             "dark" -> true
             else -> (c.resources.configuration.uiMode and 48)==32
         }
-        val amoled = dark && data.getBoolean("amoled",false)
+        val amoled = dark && style.theme=="app" && data.getBoolean("amoled",false)
         val landscape = c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         val w = options.getInt(if(landscape) AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH
             else AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,width)
@@ -178,113 +225,130 @@ internal object WidgetData {
         val availableW = frame?.width?.toInt() ?: w
         val availableH = frame?.height?.toInt() ?: h
         val byId = all.associateBy { it.id }
-        val grid = WidgetGrid.arrange(availableW,availableH,square,selected,all.map { it.id })
+        data.edit().putString("frame$id","${availableW}x$availableH").apply()
+        val grid = WidgetGrid.arrange(availableW,availableH,square,selected,all.map { it.id },style.auto)
         val bands: List<List<Long?>> = grid.ifEmpty { listOf(listOf(null)) }
-        val singleSquare = square && bands.size==1 && bands.first().size==1
+        val singleSquare = square && bands.size==1 && bands.first().size==1 && availableW < availableH*1.65f
         val side = if(android.os.Build.VERSION.SDK_INT >= 31)
             (minOf(availableW, availableH)-4).coerceAtLeast(48) else 110
         val gap = if(bands.size>1) 2 else 0
         val cellHeight = if(singleSquare) side else (availableH/bands.size-2*gap).coerceAtLeast(36)
         val text = if(dark) Color.WHITE else Color.BLACK
         val muted = if(dark) 0xffc7c7cc.toInt() else 0xff49494f.toInt()
-        val views = RemoteViews(c.packageName,R.layout.ritm_widget)
-        val pick = PendingIntent.getActivity(c,id,Intent(c,PickHabit::class.java).putExtra(WID,id),FLAGS)
-        val open = PendingIntent.getActivity(c,0,Intent(c,MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),FLAGS)
+        val views = RemoteViews(c.packageName,R.layout.widget_rows)
         views.removeAllViews(R.id.rows)
+        val profile=Accounts.database(c)
+        fun intent(action:String,key:Long)=android.net.Uri.Builder().scheme("dotwave").authority("widget")
+            .appendPath(profile).appendPath(id.toString()).appendPath(action).appendPath(key.toString())
+            .appendPath(today().toString()).build()
         fun px(dp:Int) = (dp*c.resources.displayMetrics.density+.5f).toInt()
-        fun card(item:Item?, cellWidth:Int): RemoteViews {
-            val tiny = cellHeight < 60
-            val inset = when { tiny -> 3; cellWidth < 100 -> 5; cellWidth < 180 -> 7; else -> 9 }
-            val vertical = if(tiny) 2 else if(cellHeight<100) 5 else 7
-            val head = when {
-                android.os.Build.VERSION.SDK_INT < 31 -> 24
-                tiny -> 19
-                cellWidth < 115 -> 22
-                cellWidth < 180 -> 24
-                else -> 26
-            }
-            val row = RemoteViews(c.packageName,if(singleSquare) R.layout.widget_square else R.layout.widget_habit_row)
-            if(android.os.Build.VERSION.SDK_INT >= 31) {
-                val dp = android.util.TypedValue.COMPLEX_UNIT_DIP
-                if(singleSquare) {
-                    row.setViewLayoutWidth(R.id.panel,side.toFloat(),dp)
-                    row.setViewLayoutHeight(R.id.panel,side.toFloat(),dp)
-                }
-                row.setViewLayoutHeight(R.id.header,head.toFloat(),dp)
+        val remaining=(if(style.auto) all.size else selected.size)-grid.flatten().size
+        fun card(item:Item?, cellWidth:Int,last:Boolean): RemoteViews {
+            val key=item?.id?:-1L
+            val pick=PendingIntent.getActivity(c,id,Intent(c,PickHabit::class.java)
+                .setData(intent("pick",key)).putExtra(WID,id).putExtra("profile",profile),FLAGS)
+            val open=PendingIntent.getActivity(c,id,Intent(c,MainActivity::class.java)
+                .setData(intent("open",key)).setAction(if(all.isEmpty()) "dev.ritm.NEW" else Intent.ACTION_MAIN)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),FLAGS)
+            val tiny=cellHeight<55
+            val inset=if(cellWidth<210) 4 else 8
+            val vertical=if(tiny) 0 else if(cellHeight<110) 3 else 6
+            val row=RemoteViews(c.packageName,if(singleSquare) R.layout.widget_square else R.layout.widget_habit_row)
+            if(singleSquare && android.os.Build.VERSION.SDK_INT>=31){
+                val dp=android.util.TypedValue.COMPLEX_UNIT_DIP
+                row.setViewLayoutWidth(R.id.panel,side.toFloat(),dp)
+                row.setViewLayoutHeight(R.id.panel,side.toFloat(),dp)
             }
             row.setViewPadding(R.id.content,px(inset),px(vertical),px(inset),px(vertical))
-            val color = item?.color ?: 0xff007aff.toInt()
-            val tone = if(dark) Color.rgb((Color.red(color)*.55+115).toInt(),
-                (Color.green(color)*.55+115).toInt(),(Color.blue(color)*.55+115).toInt()) else color
-            val done = item != null && item.value >= item.goal
-            val status = if(item!=null) "${item.value}/${item.goal}" else ""
-            val label = item?.title ?: if(all.isEmpty()) "Создать" else "Выбрать"
-            row.setImageViewBitmap(R.id.surface, WidgetArt.panel(cellWidth,cellHeight,dark,amoled,tone))
-            row.setImageViewBitmap(R.id.glyph, WidgetArt.glyph(c,item?.icon ?: "🌱",tone,dark,amoled))
-            row.setViewVisibility(R.id.glyph,if(cellWidth < 96) 8 else 0)
-            row.setViewVisibility(R.id.habit_status,if(item!=null && item.goal>1 && cellWidth>=140) 0 else 8)
+            val color=if(style.accent) data.getInt("accent",0xff007aff.toInt()) else item?.color?:0xff007aff.toInt()
+            val tone=when{
+                dark && Color.luminance(color)<.35f -> androidx.core.graphics.ColorUtils.blendARGB(color,Color.WHITE,.52f)
+                !dark && Color.luminance(color)>.25f -> androidx.core.graphics.ColorUtils.blendARGB(color,Color.BLACK,.55f)
+                else -> color
+            }
+            val done=item!=null && item.value>=item.goal
+            val status=if(item!=null) "${item.value}/${item.goal}" else ""
+            val label=item?.title?:if(all.isEmpty()) "Добавить привычку" else "Выбрать заново"
+            row.setImageViewBitmap(R.id.surface,WidgetArt.panel(cellWidth,cellHeight,dark,amoled,tone,style))
+            row.setImageViewBitmap(R.id.glyph,WidgetArt.glyph(c,item?.icon?:"🌱",tone,dark,amoled))
+            row.setViewVisibility(R.id.glyph,if(item==null || !singleSquare && cellWidth<270) 8 else 0)
+            row.setViewVisibility(R.id.habit_status,if(item==null) 8 else 0)
             row.setTextViewText(R.id.habit_title,label)
             row.setTextColor(R.id.habit_title,text)
-            row.setTextViewTextSize(R.id.habit_title,android.util.TypedValue.COMPLEX_UNIT_SP,
-                when { cellWidth < 112 -> 10f; cellWidth < 160 -> 11f; cellWidth < 200 -> 12f; else -> 14f })
+            row.setTextViewTextSize(R.id.habit_title,android.util.TypedValue.COMPLEX_UNIT_SP,if(cellWidth<200) 12f else 14f)
             row.setTextViewText(R.id.habit_status,status)
-            row.setTextColor(R.id.habit_status,muted)
+            row.setTextColor(R.id.habit_status,text)
             row.setImageViewBitmap(R.id.mark,circleButton(tone,done))
-            val action = when {
+            val action=when{
                 all.isEmpty() || done -> open
                 item==null -> pick
                 else -> PendingIntent.getBroadcast(c,id,Intent(c,RitmWidget::class.java)
-                    .setAction(MARK).setData(android.net.Uri.parse("ritm://widget/$id/${item.id}"))
-                    .putExtra(WID,id).putExtra("habit",item.id).putExtra("profile",Accounts.database(c)),FLAGS)
+                    .setAction(MARK).setData(intent("mark-${item.value}",key))
+                    .putExtra(WID,id).putExtra("habit",key).putExtra("profile",profile)
+                    .putExtra("expected",item.value).putExtra("day",today()),FLAGS)
             }
-            row.setContentDescription(R.id.mark,when {
-                done || all.isEmpty() -> "Открыть Dotwave"
-                item==null -> "Настроить виджет"
-                else -> "Отметить ${item.title}"
+            row.setContentDescription(R.id.mark,when{
+                all.isEmpty()->label
+                done->"Открыть Dotwave"
+                item==null->"Выбрать заново"
+                else->"Отметить ${item.title}"
             })
-            val configure = if(all.isEmpty()) open else pick
+            val configure=if(all.isEmpty())open else pick
             row.setOnClickPendingIntent(R.id.habit_title,configure)
             row.setContentDescription(R.id.habit_title,"$label · $status · Настроить виджет")
             row.setOnClickPendingIntent(R.id.mark,action)
             row.setOnClickPendingIntent(R.id.panel,configure)
+            val showMore=last && remaining>0 && bands.size>1
+            val period=listOf("За день","За неделю","За месяц")[item?.period?:0]
+            val caption=if(showMore)"Ещё $remaining ›" else if(style.streak && item!=null) "$period · серия ${item.streak}" else period
+            row.setTextViewText(R.id.period,caption)
+            row.setTextColor(R.id.period,if(showMore)tone else muted)
+            row.setOnClickPendingIntent(R.id.period,open)
+            row.setViewVisibility(R.id.period,if(item==null || tiny && !showMore)8 else 0)
+            val history=item!=null && style.history && (if(singleSquare) side>=142 else cellWidth>=260)
+            row.setViewVisibility(R.id.trail,if(history)0 else 8)
             if(item!=null){
-                // Some launchers keep extra outer padding when a square widget spans
-                // several rows. Leave room for it without scaling the dots.
-                val reserve = if (square && bands.size > 1) (cellHeight + 9) / 10 else 0
-                val area = (cellHeight - 2*vertical - head - 3 - reserve).coerceAtLeast(6)
-                row.setImageViewBitmap(R.id.trail,WidgetArt.history(c,item,cellWidth-2*inset,area,tone))
-                row.setContentDescription(R.id.trail,"${item.title} · серия ${item.streak}")
-                row.setOnClickPendingIntent(R.id.trail,open)
+                row.setImageViewBitmap(R.id.ring,WidgetArt.ring(tone,item.value,item.goal))
+                row.setOnClickPendingIntent(R.id.ring,open)
+                if(history){
+                    val area=if(singleSquare)(side-60)/3 else cellHeight-2*vertical-8
+                    val span=if(singleSquare)side-2*inset else (cellWidth-2*inset-96)*2/5
+                    row.setImageViewBitmap(R.id.trail,WidgetArt.history(c,item,span,area,tone))
+                    row.setContentDescription(R.id.trail,"${item.title} · серия ${item.streak}")
+                    row.setOnClickPendingIntent(R.id.trail,open)
+                }
             }
             return row
         }
         for(keys in bands){
-            val band = RemoteViews(c.packageName,R.layout.widget_band)
+            val band = RemoteViews(c.packageName,R.layout.widget_line)
             band.removeAllViews(R.id.band)
             band.setViewPadding(R.id.band,0,px(gap),0,px(gap))
             val cellWidth = if(singleSquare) side else (availableW/keys.size-4).coerceAtLeast(46)
-            for(key in keys) band.addView(R.id.band,card(byId[key],cellWidth))
+            for(key in keys) band.addView(R.id.band,card(byId[key],cellWidth,key==grid.lastOrNull()?.lastOrNull()))
             views.addView(R.id.rows,band)
         }
         data.edit().putString("shown$id",grid.flatten().joinToString(",")).apply()
         return views
     }
 
-    fun refresh(c: Context, click: Intent? = null) {
+    fun refresh(c: Context, click: Intent? = null, only:Int?=null) {
         try {
             val manager = AppWidgetManager.getInstance(c)
             val ids = ids(c)
             if (ids.isEmpty()) return
             val source = click?.getIntExtra(WID,-1) ?: -1
             val target = click?.getLongExtra("habit",-1)?.takeIf {
-                click.getStringExtra("profile")==Accounts.database(c) && source in ids && it in shown(c,source)
+                click.getStringExtra("profile")==Accounts.database(c) && source in ids && click.getLongExtra("day",-1)==today() && it in shown(c,source)
             }
-            val all = items(c,target)
+            val all = items(c,target,click?.getIntExtra("expected",-1))
             Reminders.progress(c,all)
             for (id in ids) {
+                if(only!=null && id!=only)continue
+                if(target!=null && target !in shown(c,id))continue
                 manager.updateAppWidget(id,render(c,id,all))
             }
+            if(target!=null) MainActivity.notifyMark(c)
         } catch(e: Exception) { Log.e("RitmWidget","Refresh failed",e) }
     }
 }
@@ -292,13 +356,16 @@ internal object WidgetData {
 class SquareRitmWidget : RitmWidget()
 
 open class RitmWidget : AppWidgetProvider() {
+    override fun onDeleted(context:Context, ids:IntArray){
+        WidgetData.queue.execute { ids.forEach { WidgetData.move(context,it) } }
+    }
+    override fun onRestored(context:Context,oldWidgetIds:IntArray,newWidgetIds:IntArray){
+        WidgetData.queue.execute { oldWidgetIds.zip(newWidgetIds).forEach { (old,new) ->
+            if(old!=new)WidgetData.move(context,old,new)
+        } }
+    }
     // Includes APPWIDGET_UPDATE_OPTIONS. Read the new bounds on the same queue as marks.
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_DELETED) {
-            val id=intent.getIntExtra(WID,-1)
-            WidgetData.prefs(context).edit().remove(id.toString()).remove("page$id").remove("habits$id").remove("shown$id").apply()
-            return
-        }
         super.onReceive(context,intent)
         val pending = goAsync()
         WidgetData.queue.execute {
@@ -312,7 +379,8 @@ class PickHabit : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val id = intent.getIntExtra(WID,-1)
-        if (id < 0) { finish(); return }
+        val profile=Accounts.database(this)
+        if (id !in WidgetData.ids(this) || (intent.hasExtra("profile") && intent.getStringExtra("profile")!=profile)) { finish(); return }
         WidgetData.queue.execute {
             val list = runCatching { WidgetData.items(this) }.getOrDefault(emptyList())
             runOnUiThread {
@@ -323,11 +391,15 @@ class PickHabit : Activity() {
                     return@runOnUiThread
                 }
                 val max = WidgetData.limit(this,id)
-                val chosen = WidgetData.selection(this,id).filter { key -> list.any { it.id==key } }.toMutableList()
+                val chosen = WidgetData.selection(this,id).filter { key -> list.any { it.id==key } }.take(max).toMutableList()
                 val labels = list.map { it.title }.toTypedArray()
                 fun save() {
-                    WidgetData.saveSelection(this,id,chosen)
-                    WidgetData.queue.execute { WidgetData.refresh(applicationContext) }
+                    WidgetData.queue.execute {
+                        if(Accounts.database(this)==profile && id in WidgetData.ids(this)){
+                            WidgetData.saveSelection(this,id,chosen)
+                            WidgetData.refresh(applicationContext,only=id)
+                        }
+                    }
                     finish()
                 }
                 val dialog = AlertDialog.Builder(this)

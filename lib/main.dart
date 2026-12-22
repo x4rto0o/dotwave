@@ -25,6 +25,10 @@ Future<void> loadProfile() async {
       await widgets.invokeMapMethod<String, dynamic>('session') ?? {};
   final db = await Store.open(path: session['db'] as String);
   final old = current;
+  if (old != null && old.db.path != db.db.path) {
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+  }
   current = db;
   final settings = await db.settings();
   appearance.value = settings;
@@ -78,27 +82,35 @@ ThemeData design(
         ? black
         : graphite,
   );
-  final background = surface(0xfff2f2f7, 0xff1c1c20, 0xff000000);
-  final panel = surface(0xffffffff, 0xff2b2b30, 0xff101012);
+  final background = surface(0xfff2f2f7, 0xff101012, 0xff000000);
+  final panel = surface(0xffffffff, 0xff1c1c1e, 0xff101012);
   final raised = surface(0xffe5e5ea, 0xff414147, 0xff232326);
   scheme = scheme.copyWith(
     surface: background,
     surfaceDim: background,
     surfaceBright: raised,
     surfaceContainerLowest: background,
-    surfaceContainerLow: surface(0xffffffff, 0xff252529, 0xff0a0a0b),
+    surfaceContainerLow: surface(0xffffffff, 0xff18181b, 0xff0a0a0b),
     surfaceContainer: panel,
     surfaceContainerHigh: surface(0xffffffff, 0xff35353a, 0xff19191c),
     surfaceContainerHighest: raised,
     secondaryContainer: raised,
     onSecondaryContainer: scheme.primary,
-    onSurface: dark ? Colors.white : Colors.black,
+    onSurface: dark ? const Color(0xfff5f5f7) : const Color(0xff1c1c1e),
     onSurfaceVariant: surface(0xff49494f, 0xffd0d0d5, 0xffc7c7cc),
     outlineVariant: surface(0xffd1d1d6, 0xff515157, 0xff303035),
     surfaceTint: Colors.transparent,
   );
-  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(20));
   return ThemeData(
+    textTheme: const TextTheme(
+      bodyLarge: TextStyle(fontSize: 17),
+      bodyMedium: TextStyle(
+        fontSize: 16,
+        fontFeatures: [FontFeature.tabularFigures()],
+      ),
+      bodySmall: TextStyle(fontSize: 13),
+    ),
     useMaterial3: true,
     platform: TargetPlatform.iOS,
     splashFactory: NoSplash.splashFactory,
@@ -140,12 +152,12 @@ ThemeData design(
     cardTheme: CardThemeData(
       color: scheme.surfaceContainer,
       elevation: 0,
-      margin: const EdgeInsets.only(bottom: 14),
+      margin: const EdgeInsets.only(bottom: 12),
       shape: shape,
     ),
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
-        minimumSize: const Size(44, 46),
+        minimumSize: const Size(48, 48),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     ),

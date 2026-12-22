@@ -69,21 +69,8 @@ extension _Transfer on _TodayState {
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
           children: [
             Text('Виджеты', style: Theme.of(ctx).textTheme.headlineSmall),
-            const ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.radio_button_checked),
-              title: Text('2×2 · Квадрат'),
-              subtitle: Text(
-                'Нажми на название, чтобы выбрать основную привычку.',
-              ),
-            ),
-            const ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.checklist),
-              title: Text('4×1 · Полоса'),
-              subtitle: Text(
-                'Можно закрепить до трёх привычек. При растягивании оба виджета добавляют остальные по порядку с главного экрана.',
-              ),
+            const Text(
+              'Размер зависит от лаунчера. Растяни 4×1, чтобы открыть обзор 4×2.',
             ),
             if (instances.isNotEmpty) ...[
               const Divider(),
@@ -122,6 +109,10 @@ extension _Transfer on _TodayState {
                   ),
               ],
             ),
+            for (final i in [0, 1, 2]) ...[
+              Text(['Одна цель', 'Быстрая отметка', 'Обзор 4×2'][i]),
+              _WidgetPreview(i, active, const {}),
+            ],
             const SizedBox(height: 10),
             const Text(
               'После добавления нажми на название в виджете, чтобы выбрать привычки.',
@@ -136,7 +127,17 @@ extension _Transfer on _TodayState {
       await pinWidget(-pick);
     } else {
       try {
-        await widgets.invokeMethod<void>('configureWidget', pick);
+        final info = instances['$pick'] as Map;
+        if (info['style'] == null) {
+          await widgets.invokeMethod<void>('configureWidget', pick);
+        } else {
+          await Navigator.push(
+            context,
+            MaterialPageRoute<void>(
+              builder: (_) => _WidgetEditor(pick, info, active),
+            ),
+          );
+        }
       } on PlatformException {
         if (mounted) toast('Не удалось открыть настройки виджета');
       }
@@ -144,97 +145,142 @@ extension _Transfer on _TodayState {
   }
 
   Widget settings() => ListView(
-    padding: const EdgeInsets.all(14),
+    padding: const EdgeInsets.all(16),
     children: [
-      Card(
-        child: ListTile(
-          leading: const Icon(Icons.person_outline_rounded),
-          title: Text(widget.session['name'] as String? ?? 'Аккаунт'),
-          subtitle: Text(
-            widget.session['name'] == null
-                ? 'Войти или создать аккаунт'
-                : 'Уровень ${progress.level} · ${progress.xp} XP',
-          ),
+      profileRow(),
+      _section([
+        ListTile(
+          leading: const Icon(Icons.palette_outlined),
+          title: const Text('Оформление'),
+          subtitle: const Text('Тема, цвет и AMOLED'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => Navigator.push(
             context,
             MaterialPageRoute<void>(
-              builder: (_) => AccountPage(widget.session, widget.reload),
+              builder: (_) => AppearancePage(
+                initial: prefs,
+                save: (values) async {
+                  await db.savePreferences(values);
+                  paint(() => prefs = {...prefs, ...values});
+                },
+                preview: (options, index, select) {
+                  final demo = Habit(
+                    -1,
+                    'Чтение',
+                    3,
+                    today - 150,
+                    icon: '📚',
+                    color: 0xff6844ac,
+                  );
+                  for (int i = 1; i < 150; i++) {
+                    if (i % 4 != 0) demo.history[today - i] = 3;
+                  }
+                  demo.history[today] = 2;
+                  return Column(
+                    children: [
+                      ExcludeSemantics(
+                        child: IgnorePointer(
+                          child:
+                              options['compact'] == '1' &&
+                                  MediaQuery.textScalerOf(context).scale(16) <=
+                                      20
+                              ? Row(
+                                  children: [
+                                    Expanded(
+                                      child: card(
+                                        demo,
+                                        today,
+                                        sample: options,
+                                        small: true,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: card(
+                                        Habit(
+                                          -2,
+                                          'Вода',
+                                          1,
+                                          today - 20,
+                                          icon: '💧',
+                                          color: 0xff006982,
+                                        ),
+                                        today,
+                                        sample: options,
+                                        small: true,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : card(demo, today, sample: options),
+                        ),
+                      ),
+                      switchViews(sample: index, choose: select),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ),
-      ),
-      Card(
-        child: Column(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.palette_outlined),
-              title: const Text('Оформление'),
-              subtitle: const Text('Тема, цвет и AMOLED'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(
-                  builder: (_) => AppearancePage(save: pref),
+        ListTile(
+          title: const Text('Привычек в ряду'),
+          subtitle: Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: 1,
+                  icon: Icon(Icons.view_agenda_outlined),
+                  label: Text('1'),
                 ),
-              ),
-            ),
-            ListTile(
-              title: const Text('Привычек в ряду'),
-              subtitle: Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: SegmentedButton<int>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(
-                      value: 1,
-                      icon: Icon(Icons.view_agenda_outlined),
-                      label: Text('1'),
-                    ),
-                    ButtonSegment(
-                      value: 2,
-                      icon: Icon(Icons.grid_view_rounded),
-                      label: Text('2'),
-                    ),
-                  ],
-                  selected: {prefs['compact'] == '1' ? 2 : 1},
-                  onSelectionChanged: (v) =>
-                      pref('compact', v.single == 2 ? '1' : '0'),
+                ButtonSegment(
+                  value: 2,
+                  icon: Icon(Icons.grid_view_rounded),
+                  label: Text('2'),
                 ),
-              ),
+              ],
+              selected: {prefs['compact'] == '1' ? 2 : 1},
+              onSelectionChanged: (v) =>
+                  pref('compact', v.single == 2 ? '1' : '0'),
             ),
-            ListTile(
-              leading: const Icon(Icons.sort),
-              title: const Text('Порядок привычек'),
-              onTap: reorder,
-            ),
-            ListTile(
-              leading: const Icon(Icons.notifications_none),
-              title: const Text('Общее напоминание'),
-              subtitle: Text(alarmLabel(prefs['general'] ?? '')),
-              onTap: () => reminder(null),
-            ),
-            ListTile(
-              leading: const Icon(Icons.lock_outline),
-              title: const Text('Экран блокировки'),
-              subtitle: Text(
-                active
-                        .where((v) => v.id.toString() == prefs['lock'])
-                        .firstOrNull
-                        ?.name ??
-                    'Уведомление с серией и прогрессом',
-              ),
-              onTap: lockScreen,
-            ),
-            ListTile(
-              leading: const Icon(Icons.widgets_outlined),
-              title: const Text('Виджеты'),
-              subtitle: const Text('2×2 и 4×1 · автоподбор привычек'),
-              onTap: manageWidgets,
-            ),
-          ],
+          ),
         ),
-      ),
+        ListTile(
+          leading: const Icon(Icons.sort),
+          title: const Text('Порядок привычек'),
+          onTap: reorder,
+        ),
+      ]),
+      _section([
+        ListTile(
+          leading: const Icon(Icons.widgets_outlined),
+          title: const Text('Виджеты'),
+          subtitle: const Text('2×2, 4×1 и обзор 4×2'),
+          onTap: manageWidgets,
+        ),
+      ]),
+      _section([
+        ListTile(
+          leading: const Icon(Icons.notifications_none),
+          title: const Text('Общее напоминание'),
+          subtitle: Text(alarmLabel(prefs['general'] ?? '')),
+          onTap: () => reminder(null),
+        ),
+        ListTile(
+          leading: const Icon(Icons.lock_outline),
+          title: const Text('Экран блокировки'),
+          subtitle: Text(
+            active
+                    .where((v) => v.id.toString() == prefs['lock'])
+                    .firstOrNull
+                    ?.name ??
+                'Уведомление с серией и прогрессом',
+          ),
+          onTap: lockScreen,
+        ),
+      ]),
       Text(
         'Архив · ${items?.where((h) => h.archived).length ?? 0}',
         style: Theme.of(context).textTheme.titleMedium,
@@ -263,61 +309,55 @@ extension _Transfer on _TodayState {
           ),
       const SizedBox(height: 14),
       Text('Данные и перенос', style: Theme.of(context).textTheme.titleMedium),
-      Card(
-        child: Column(
-          children: [
-            ListTile(
-              leading: const Icon(Icons.save_alt),
-              title: const Text('Экспорт JSON'),
-              subtitle: const Text('Привычки, архив, цели и заметки'),
-              onTap: () => transfer(true),
-            ),
-            ListTile(
-              leading: const Icon(Icons.file_open_outlined),
-              title: const Text('Импорт JSON'),
-              subtitle: const Text('Проверка и объединение с текущей базой'),
-              onTap: () => transfer(false),
-            ),
-            if ((prefs['link'] ?? '').isEmpty) ...[
-              ListTile(
-                leading: const Icon(Icons.cloud_upload_outlined),
-                title: const Text('Создать общий файл'),
-                subtitle: const Text(
-                  'Выбери папку облачного провайдера Android',
-                ),
-                onTap: () => connect(true),
-              ),
-              ListTile(
-                leading: const Icon(Icons.link),
-                title: const Text('Подключить общий файл Dotwave'),
-                onTap: () => connect(false),
-              ),
-            ] else ...[
-              ListTile(
-                leading: const Icon(Icons.sync),
-                title: const Text('Синхронизировать'),
-                subtitle: Text(
-                  syncing
-                      ? 'Идёт обмен…'
-                      : prefs['lastSync'] ?? 'При открытии и после изменений',
-                ),
-                onTap: () => sync(manual: true),
-              ),
-              ListTile(
-                leading: const Icon(Icons.link_off),
-                title: const Text('Отключить файл'),
-                onTap: syncing
-                    ? null
-                    : () async {
-                        syncTimer?.cancel();
-                        await pref('link', '');
-                        await pref('lastSync', '');
-                      },
-              ),
-            ],
-          ],
+      _section([
+        ListTile(
+          leading: const Icon(Icons.save_alt),
+          title: const Text('Экспорт JSON'),
+          subtitle: const Text('Привычки, архив, цели и заметки'),
+          onTap: () => transfer(true),
         ),
-      ),
+        ListTile(
+          leading: const Icon(Icons.file_open_outlined),
+          title: const Text('Импорт JSON'),
+          subtitle: const Text('Проверка и объединение с текущей базой'),
+          onTap: () => transfer(false),
+        ),
+        if ((prefs['link'] ?? '').isEmpty) ...[
+          ListTile(
+            leading: const Icon(Icons.cloud_upload_outlined),
+            title: const Text('Создать общий файл'),
+            subtitle: const Text('Выбери папку облачного провайдера Android'),
+            onTap: () => connect(true),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link),
+            title: const Text('Подключить общий файл Dotwave'),
+            onTap: () => connect(false),
+          ),
+        ] else ...[
+          ListTile(
+            leading: const Icon(Icons.sync),
+            title: const Text('Синхронизировать'),
+            subtitle: Text(
+              syncing
+                  ? 'Идёт обмен…'
+                  : prefs['lastSync'] ?? 'При открытии и после изменений',
+            ),
+            onTap: () => sync(manual: true),
+          ),
+          ListTile(
+            leading: const Icon(Icons.link_off),
+            title: const Text('Отключить файл'),
+            onTap: syncing
+                ? null
+                : () async {
+                    syncTimer?.cancel();
+                    await pref('link', '');
+                    await pref('lastSync', '');
+                  },
+          ),
+        ],
+      ]),
       const Text(
         'Файл содержит личные заметки в открытом виде. Для синхронизации выбирай свой закрытый файл. Не редактируй его одновременно на разных устройствах.',
       ),

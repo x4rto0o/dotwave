@@ -86,7 +86,7 @@ extension _Reports on _TodayState {
       padding: const EdgeInsets.all(16),
       children: [
         RewardCard(progress),
-        const SizedBox(height:8),
+        const SizedBox(height: 8),
         DropdownButton<int>(
           isExpanded: true,
           value: filter ?? 0,
@@ -121,6 +121,10 @@ extension _Reports on _TodayState {
                 Text('$total', style: Theme.of(context).textTheme.displaySmall),
                 const Text('Отметки за выбранный период'),
                 Text('Достигнуто целей · $goals'),
+                if (total == 0)
+                  const Text(
+                    'За этот период ещё нет отметок. Попробуй выбрать другой период.',
+                  ),
               ],
             ),
           ),
@@ -133,7 +137,7 @@ extension _Reports on _TodayState {
             h.icon.startsWith('v:') ? h.name : '${h.icon} ${h.name}',
             top[h.id]!,
             math.max(1, top[habits.first.id]!),
-            Color(h.color),
+            habitAccent(h, Theme.of(context).colorScheme),
           ),
         DropdownButton<String>(
           value: group,
